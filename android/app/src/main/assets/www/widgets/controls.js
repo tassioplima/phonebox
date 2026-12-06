@@ -713,18 +713,20 @@ integrationWidget('media-queue', 'Spotify queue', 'spotify/state', (root,data,se
 integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,data,send,o)=>{
   root.classList.add('sp');
   const cur = data.current;
+  const icon = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'currentColor'); s.append(p); return s; };
+  const PREV = 'M6 5h2v14H6zM20 5v14L9.5 12z', NEXT = 'M16 5h2v14h-2zM4 5v14l10.5-7z', PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4.5v16H6zM13.5 4H18v16h-4.5z';
   const cover = h('span','sq-cover sp-cover');
   if (o.covers !== false && SPOTIFY_COVER.test(cur?.image || '')) {
     const img = h('img'); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.onerror = () => img.remove(); img.src = cur.image; cover.append(img);
   }
   const act = (name, args) => { haptic(); send(name, args).catch(fail); };
-  const ctl = (label, text, fn, big) => { const b = h('button', 'sp-b' + (big ? ' sp-big' : ''), text); b.type = 'button'; b.setAttribute('aria-label', label); b.onclick = fn; return b; };
+  const ctl = (label, path, fn, big) => { const b = h('button', 'sp-b' + (big ? ' sp-big' : '')); b.type = 'button'; b.setAttribute('aria-label', label); b.append(icon(path)); b.onclick = fn; return b; };
   root.append(h('div','sp-now' + (data.playing ? ' playing' : ''), o.covers === false ? null : cover,
-    h('div','sq-txt', h('div','sq-name',cur?.name || t('w.nothingPlaying')), cur?.artist ? h('div','sq-artist',cur.artist) : null)),
-    h('div','sp-ctl', ctl(t('w.prev'), '⏮', () => act('previous')), ctl(data.playing ? t('w.pause') : t('w.play'), data.playing ? '⏸' : '▶', () => act('toggle'), true), ctl(t('w.next'), '⏭', () => act('next'))));
+    h('div','sp-txt', h('div','sp-name',cur?.name || t('w.nothingPlaying')), cur?.artist ? h('div','sp-artist',cur.artist) : null)),
+    h('div','sp-ctl', ctl(t('w.prev'), PREV, () => act('previous')), ctl(data.playing ? t('w.pause') : t('w.play'), data.playing ? PAUSE : PLAY, () => act('toggle'), true), ctl(t('w.next'), NEXT, () => act('next'))));
   const devices = data.devices || [];
-  root.append(h('div','sq-head', t('w.playOn')));
-  if (!devices.length) { root.append(h('div','deck-empty', t('w.noDevices'))); return; }
+  const row = h('div','sp-row', h('span','sp-lbl', t('w.playOn')));
+  if (!devices.length) row.append(h('span','sp-none', t('w.noDevices')));
   const list = h('div','sp-devs');
   for (const d of devices) {
     const b = h('button','sp-dev' + (d.active ? ' active' : ''), h('span','sp-dn', d.name || d.type || '?'), d.volume != null ? h('span','sp-dv', d.volume + '%') : null);
@@ -732,7 +734,7 @@ integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,dat
     b.onclick = () => { if (!d.active) act('transfer', {id: d.id}); };
     list.append(b);
   }
-  root.append(list);
+  row.append(list); root.append(row);
 });
 integrationWidget('media-favorites', 'Spotify favorites', 'spotify/state', (root,data,send)=>{
   root.append(h('div','deck-track',data.current?.name || t('w.nothingPlaying')),h('div','deck-caption',data.current?.artist || ''));
