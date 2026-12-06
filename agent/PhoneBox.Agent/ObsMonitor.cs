@@ -9,7 +9,8 @@ namespace PhoneBox.Agent;
 
 public sealed record ObsSnapshot(bool Connected, string? Error, bool Streaming, long StreamMs, bool Recording, bool RecordPaused, long RecordMs,
     string? Scene, IReadOnlyList<string> Scenes, bool? MicMuted, string? MicName,
-    string? Profile = null, IReadOnlyList<string>? Profiles = null, bool Reconnecting = false, int SkippedFrames = 0, int TotalFrames = 0);
+    string? Profile = null, IReadOnlyList<string>? Profiles = null, bool Reconnecting = false, int SkippedFrames = 0, int TotalFrames = 0,
+    double Fps = 0, double CpuPercent = 0, int BitrateKbps = 0, double Congestion = 0, long DiskFreeMb = 0);
 
 /// <summary>
 /// OBS Studio through obs-websocket 5 (built into OBS 28+; Tools › WebSocket Server Settings). Keeps one connection
@@ -76,12 +77,18 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
         try
         {
             string? mic = null;
+            long lastBytes = 0; DateTime lastAt = default; var kbps = 0;
             while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open && config.Get().Obs.Enabled)
             {
                 var stream = await Request("GetStreamStatus", null, ct);
                 var record = await Request("GetRecordStatus", null, ct);
                 var scenes = await Request("GetSceneList", null, ct);
                 var profiles = await Request("GetProfileList", null, ct);
+                var stats = await Request("GetStats", null, ct);
+                // bitrate = bytes sent since the last poll
+                var bytes = stream?["outputBytes"]?.GetValue<long>() ?? 0; var now = DateTime.UtcNow;
+                if (stream?["outputActive"]?.GetValue<bool>() == true && lastAt != default && bytes >= lastBytes && now > lastAt) kbps = (int)((bytes - lastBytes) * 8 / 1000 / (now - lastAt).TotalSeconds); else kbps = 0;
+                lastBytes = bytes; lastAt = now;
                 mic ??= (await Request("GetSpecialInputs", null, ct))?["mic1"]?.GetValue<string>();
                 bool? muted = mic is null ? null : (await Request("GetInputMute", new JsonObject { ["inputName"] = mic }, ct))?["inputMuted"]?.GetValue<bool>();
                 _snap = new ObsSnapshot(true, null,
@@ -94,7 +101,9 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
                     profiles?["currentProfileName"]?.GetValue<string>(),
                     profiles?["profiles"]?.AsArray().Select(s => s?.GetValue<string>() ?? "").Where(s => s != "").ToList() ?? [],
                     stream?["outputReconnecting"]?.GetValue<bool>() ?? false,
-                    stream?["outputSkippedFrames"]?.GetValue<int>() ?? 0, stream?["outputTotalFrames"]?.GetValue<int>() ?? 0);
+                    stream?["outputSkippedFrames"]?.GetValue<int>() ?? 0, stream?["outputTotalFrames"]?.GetValue<int>() ?? 0,
+                    stats?["activeFps"]?.GetValue<double>() ?? 0, stats?["cpuUsage"]?.GetValue<double>() ?? 0, kbps,
+                    stream?["outputCongestion"]?.GetValue<double>() ?? 0, (long)(stats?["availableDiskSpace"]?.GetValue<double>() ?? 0));
                 await Task.Delay(2000, ct);
             }
         }

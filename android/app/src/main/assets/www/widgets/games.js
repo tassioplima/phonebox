@@ -164,6 +164,15 @@ W['obs-golive'] = {
         h('span', 'gl-st', h('i', 'gl-dot'), live ? (busy === 'stop' ? t('golive.stopping') : s.reconnecting ? t('golive.reconnecting') : dur(s.streamMs + since))
           : closed ? (busy ? t('golive.opening') : t('golive.closed')) : (busy && busy !== 'stop' ? t('golive.starting') : t('golive.offline'))),
         h('span', 'gl-sub', live ? t('golive.dropped', { n: s.skippedFrames, pct: dropped }) : closed ? t('golive.tapToOpen') : t('golive.profile', { profile: s.profile || '—' })));
+      // live details (shown when the card is tall): bitrate, frame rate, OBS load, dropped frames, network congestion, free disk
+      const cell = (k, v) => h('div', 'gl-cell', h('span', 'gl-ck', t(k)), h('b', '', v));
+      const stats = live ? h('div', 'gl-stats',
+        cell('golive.bitrate', s.bitrateKbps ? (s.bitrateKbps / 1000).toFixed(1) + ' Mb/s' : '—'),
+        cell('golive.fps', s.fps ? s.fps.toFixed(0) + ' fps' : '—'),
+        cell('golive.cpu', (s.cpuPercent || 0).toFixed(0) + '%'),
+        cell('golive.dropped2', dropped + '%'),
+        cell('golive.congestion', Math.round((s.congestion || 0) * 100) + '%'),
+        cell('golive.disk', s.diskFreeMb ? Math.round(s.diskFreeMb / 1024) + ' GB' : '—')) : null;
       const btns = h('div', 'gl-bts' + (busy || locked() ? ' busy' : ''));
       if (live) {
         const b = h('button', 'gl-b gl-stop', h('span', 'gl-ic', '■'), t('golive.stop'));
@@ -181,7 +190,7 @@ W['obs-golive'] = {
       box.classList.toggle('gl-live', !!live);
       // two rows or more: a roomy layout, text on top and one big button per profile underneath
       box.classList.toggle('gl-tall', box.clientHeight > box.clientWidth * 0.5);
-      box.replaceChildren(info, btns);
+      box.replaceChildren(...[info, stats, btns].filter(Boolean));
     };
     const tick = every(2000, async () => { await load(); render(); });
     return { update: () => { tick(); render(); } };

@@ -1318,6 +1318,16 @@ body.controls-top .ap-foot { order: -1; margin-bottom: 4px; }
 .gl-tall .gl-b { flex: 1 1 0; min-height: 0; height: auto; justify-content: center; font-size: clamp(13px, min(8cqh, 5.5cqw), 30px); padding: 0 4cqw; }
 .gl-tall .gl-ic { width: min(14cqh, 11cqw); height: min(14cqh, 11cqw); }
 
+/* Go live: live details grid + smaller Stop (only in the tall layout) */
+.gl-stats { display: none; }
+.gl-tall .gl-stats { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2cqh 2cqw; }
+.gl-cell { min-width: 0; display: flex; flex-direction: column; gap: .15em; padding: .5em .7em; border-radius: 12px; background: rgba(255, 255, 255, .06); }
+.gl-ck { font-size: clamp(8px, 3.4cqh, 12px); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gl-cell b { font-size: clamp(12px, min(6.5cqh, 4.6cqw), 24px); font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.gl-tall .gl-bts:has(.gl-stop) { flex: none; align-items: center; justify-content: center; }
+.gl-tall .gl-stop { flex: none; height: min(11cqh, 48px); padding: 0 6cqw 0 2cqw; font-size: clamp(11px, min(5.5cqh, 3.6cqw), 18px); }
+.gl-tall .gl-stop .gl-ic { width: min(8cqh, 32px); height: min(8cqh, 32px); }
+
 /* Fans (LibreHardwareMonitor) */
 .w-fans { display: flex; flex-direction: column; padding: clamp(10px, 4cqh, 20px) clamp(12px, 4cqw, 22px); --c: #38bdf8; }
 .fan-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
