@@ -714,27 +714,45 @@ integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,dat
   root.classList.add('sp');
   const cur = data.current;
   const icon = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'currentColor'); s.append(p); return s; };
-  const PREV = 'M6 5h2v14H6zM20 5v14L9.5 12z', NEXT = 'M16 5h2v14h-2zM4 5v14l10.5-7z', PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4.5v16H6zM13.5 4H18v16h-4.5z';
-  const cover = h('span','sq-cover sp-cover');
+  const PREV = 'M6 5h2v14H6zM20 5v14L9.5 12z', NEXT = 'M16 5h2v14h-2zM4 5v14l10.5-7z', PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4.5v16H6zM13.5 4H18v16h-4.5z', STOP = 'M6 6h12v12H6z';
+  const act = (name, args) => { haptic(); send(name, args).catch(fail); };
+  const ctl = (label, path, fn, cls) => { const b = h('button', 'sp-b' + (cls ? ' ' + cls : '')); b.type = 'button'; b.setAttribute('aria-label', label); b.append(icon(path)); b.onclick = fn; return b; };
+  const playing = !!data.playing;
+  // same look as the Now playing card: cover, small accent label, big title, artist; then the controls; the devices fill the rest
+  const cover = h('span','sp-cover', h('span','sp-note','\u266A'));
   if (o.covers !== false && SPOTIFY_COVER.test(cur?.image || '')) {
     const img = h('img'); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.onerror = () => img.remove(); img.src = cur.image; cover.append(img);
   }
-  const act = (name, args) => { haptic(); send(name, args).catch(fail); };
-  const ctl = (label, path, fn, big) => { const b = h('button', 'sp-b' + (big ? ' sp-big' : '')); b.type = 'button'; b.setAttribute('aria-label', label); b.append(icon(path)); b.onclick = fn; return b; };
-  root.append(h('div','sp-now' + (data.playing ? ' playing' : ''), o.covers === false ? null : cover,
-    h('div','sp-txt', h('div','sp-name',cur?.name || t('w.nothingPlaying')), cur?.artist ? h('div','sp-artist',cur.artist) : null)),
-    h('div','sp-ctl', ctl(t('w.prev'), PREV, () => act('previous')), ctl(data.playing ? t('w.pause') : t('w.play'), data.playing ? PAUSE : PLAY, () => act('toggle'), true), ctl(t('w.next'), NEXT, () => act('next'))));
+  const top = h('div','sp-top', o.covers === false ? null : cover,
+    h('div','sp-txt', h('div','sp-k','Spotify'), h('div','sp-name', cur?.name || t('w.nothingPlaying')), cur?.artist ? h('div','sp-artist', cur.artist) : null));
+  const ctls = h('div','sp-ctl',
+    ctl(t('w.prev'), PREV, () => act('previous'), 'sp-side'),
+    ctl(playing ? t('w.pause') : t('w.play'), playing ? PAUSE : PLAY, () => act(playing ? 'pause' : 'play'), 'sp-main'),
+    ctl(t('w.stop'), STOP, () => act('stop'), 'sp-side sp-stop'),
+    ctl(t('w.next'), NEXT, () => act('next'), 'sp-side'));
+  // progress (tap or drag to seek) and the volume of the device that is playing
+  const dur = data.duration || 0;
+  const prog = slider(t('w.seek'), (v) => send('seek', {id: v}).catch(fail), Math.max(dur, 1));
+  prog.input.disabled = !dur; prog.input.step = 1000;
+  const mmss = (ms) => { const sec = Math.floor((ms || 0) / 1000); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); };
+  prog.set(Math.min(data.progress || 0, dur)); prog.number.textContent = mmss(data.progress);
+  prog.input.addEventListener('input', () => { prog.number.textContent = mmss(+prog.input.value); });
+  const bar = h('div','sp-prog', prog.number, prog.input, h('span','sp-dur', mmss(dur)));
+  const active = (data.devices || []).find((d) => d.active);
+  const vol = slider(t('w.volume'), (v) => send('volume', {id: v}).catch(fail));
+  vol.input.disabled = active?.volume == null; vol.set(active?.volume ?? 0);
+  const volIcon = h('span','sp-vi'); volIcon.append(icon('M3 9v6h4l5 5V4L7 9zM16.5 12A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z'));
+  ctls.append(h('div','sp-vol', volIcon, vol.input, vol.number));
   const devices = data.devices || [];
-  const row = h('div','sp-row', h('span','sp-lbl', t('w.playOn')));
-  if (!devices.length) row.append(h('span','sp-none', t('w.noDevices')));
   const list = h('div','sp-devs');
+  if (!devices.length) list.append(h('div','sp-none', t('w.noDevices')));
   for (const d of devices) {
-    const b = h('button','sp-dev' + (d.active ? ' active' : ''), h('span','sp-dn', d.name || d.type || '?'), d.volume != null ? h('span','sp-dv', d.volume + '%') : null);
+    const b = h('button','sp-dev' + (d.active ? ' active' : ''), h('span','sp-dn', d.name || d.type || '?'), h('span','sp-dv', d.active ? t('w.playingHere') : d.type ? String(d.type) : ''));
     b.type = 'button'; b.setAttribute('aria-pressed', String(!!d.active));
     b.onclick = () => { if (!d.active) act('transfer', {id: d.id}); };
     list.append(b);
   }
-  row.append(list); root.append(row);
+  root.append(top, bar, ctls, list);
 });
 integrationWidget('media-favorites', 'Spotify favorites', 'spotify/state', (root,data,send)=>{
   root.append(h('div','deck-track',data.current?.name || t('w.nothingPlaying')),h('div','deck-caption',data.current?.artist || ''));

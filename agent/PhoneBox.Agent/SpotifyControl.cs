@@ -200,6 +200,7 @@ public sealed class SpotifyControl : IDisposable
                     try { devices = await Request(HttpMethod.Get, "me/player/devices", null, ct); }
                     catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException) { }
                     value = new() { ["connected"] = true, ["current"] = TrackOf(playing?["item"]), ["playing"] = playing?["is_playing"]?.DeepClone(),
+                        ["progress"] = playing?["progress_ms"]?.DeepClone(), ["duration"] = playing?["item"]?["duration_ms"]?.DeepClone(),
                         ["queue"] = new JsonArray((queue?["queue"] as JsonArray ?? []).Take(30).Select(TrackOf).ToArray()),
                         ["devices"] = new JsonArray(DevicesOf(devices).ToArray()) };
                 }
@@ -276,6 +277,24 @@ public sealed class SpotifyControl : IDisposable
             {
                 var state = await Snapshot(ct);
                 await Request(HttpMethod.Put, state["playing"]?.GetValue<bool>() == true ? "me/player/pause" : "me/player/play", null, ct);
+            }
+            else if (action == "play") await Request(HttpMethod.Put, "me/player/play", null, ct);
+            else if (action == "pause") await Request(HttpMethod.Put, "me/player/pause", null, ct);
+            else if (action == "stop")
+            {
+                // Spotify has no stop: pause and go back to the start of the track
+                await Request(HttpMethod.Put, "me/player/pause", null, ct);
+                await Request(HttpMethod.Put, "me/player/seek?position_ms=0", null, ct);
+            }
+            else if (action == "volume")
+            {
+                if (!int.TryParse(id, out var volume) || volume is < 0 or > 100) return new(false, "Volume must be 0 to 100");
+                await Request(HttpMethod.Put, "me/player/volume?volume_percent=" + volume, null, ct);
+            }
+            else if (action == "seek")
+            {
+                if (!long.TryParse(id, out var ms) || ms < 0 || ms > 86_400_000) return new(false, "Position out of range");
+                await Request(HttpMethod.Put, "me/player/seek?position_ms=" + ms, null, ct);
             }
             else if (action == "next") await Request(HttpMethod.Post, "me/player/next", null, ct);
             else if (action == "previous") await Request(HttpMethod.Post, "me/player/previous", null, ct);

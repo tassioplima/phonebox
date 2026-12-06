@@ -228,4 +228,23 @@ public sealed class SpotifyControlTests
         Assert.True((await spotify.Act("transfer", "pixel1", default)).Ok);
         Assert.Contains(calls, c => c.StartsWith("PUT /v1/me/player ") && c.Contains("\"device_ids\":[\"pixel1\"]") && c.Contains("\"play\":true"));
     }
+
+    [Fact]
+    public async Task VolumeAndSeekAreCheckedBeforeTheyReachSpotify()
+    {
+        using var fixture = new Fixture(manual: true);
+        var calls = new List<string>();
+        using var spotify = fixture.Create(r => { calls.Add(r.Method + " " + r.RequestUri!.PathAndQuery); return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)); });
+        Assert.False((await spotify.Act("volume", "150", default)).Ok);
+        Assert.False((await spotify.Act("volume", "abc", default)).Ok);
+        Assert.False((await spotify.Act("seek", "-5", default)).Ok);
+        Assert.Empty(calls);
+        Assert.True((await spotify.Act("volume", "40", default)).Ok);
+        Assert.True((await spotify.Act("seek", "30000", default)).Ok);
+        Assert.Contains("PUT /v1/me/player/volume?volume_percent=40", calls);
+        Assert.Contains("PUT /v1/me/player/seek?position_ms=30000", calls);
+        calls.Clear();
+        Assert.True((await spotify.Act("stop", null, default)).Ok);
+        Assert.Equal(["PUT /v1/me/player/pause", "PUT /v1/me/player/seek?position_ms=0"], calls);
+    }
 }
