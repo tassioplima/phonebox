@@ -223,7 +223,7 @@
       connected: true, error: null, streaming: !!obs.streamingSince, streamMs: obs.streamingSince ? now() - obs.streamingSince : 0,
       recording: !!obs.recordingSince, recordPaused: obs.paused, recordMs: obs.recordingSince ? now() - obs.recordingSince : 0,
       scene: obs.scene, scenes: ['Desk', 'Camera', 'Screen share', 'BRB'], micMuted: obs.mic, micName: 'Mic/Aux',
-      profile: obs.profile || 'Twitch', profiles: ['Twitch', 'YouTube'], reconnecting: false, skippedFrames: obs.streamingSince ? 12 : 0, totalFrames: obs.streamingSince ? Math.round((now() - obs.streamingSince) * 0.06) : 0 } };
+      profile: obs.profile || 'Twitch', profiles: ['Twitch', 'YouTube'], reconnecting: false, fps: 60, cpuPercent: 4.2, bitrateKbps: 5900, congestion: 0.02, diskFreeMb: 48000, skippedFrames: obs.streamingSince ? 12 : 0, totalFrames: obs.streamingSince ? Math.round((now() - obs.streamingSince) * 0.06) : 0 } };
   }
 
   // made-up Apex Legends ranked stats (the Games widgets); Start session restarts the session at the current RP
