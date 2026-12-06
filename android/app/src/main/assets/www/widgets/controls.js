@@ -709,6 +709,31 @@ integrationWidget('media-queue', 'Spotify queue', 'spotify/state', (root,data,se
     root.append(b);
   }
 });
+// Player + device picker: Spotify Connect lists where it can play (this PC, the phone's Spotify app, speakers); a tap moves playback there.
+integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,data,send,o)=>{
+  root.classList.add('sp');
+  const cur = data.current;
+  const cover = h('span','sq-cover sp-cover');
+  if (o.covers !== false && SPOTIFY_COVER.test(cur?.image || '')) {
+    const img = h('img'); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.onerror = () => img.remove(); img.src = cur.image; cover.append(img);
+  }
+  const act = (name, args) => { haptic(); send(name, args).catch(fail); };
+  const ctl = (label, text, fn, big) => { const b = h('button', 'sp-b' + (big ? ' sp-big' : ''), text); b.type = 'button'; b.setAttribute('aria-label', label); b.onclick = fn; return b; };
+  root.append(h('div','sp-now' + (data.playing ? ' playing' : ''), o.covers === false ? null : cover,
+    h('div','sq-txt', h('div','sq-name',cur?.name || t('w.nothingPlaying')), cur?.artist ? h('div','sq-artist',cur.artist) : null)),
+    h('div','sp-ctl', ctl(t('w.prev'), '⏮', () => act('previous')), ctl(data.playing ? t('w.pause') : t('w.play'), data.playing ? '⏸' : '▶', () => act('toggle'), true), ctl(t('w.next'), '⏭', () => act('next'))));
+  const devices = data.devices || [];
+  root.append(h('div','sq-head', t('w.playOn')));
+  if (!devices.length) { root.append(h('div','deck-empty', t('w.noDevices'))); return; }
+  const list = h('div','sp-devs');
+  for (const d of devices) {
+    const b = h('button','sp-dev' + (d.active ? ' active' : ''), h('span','sp-dn', d.name || d.type || '?'), d.volume != null ? h('span','sp-dv', d.volume + '%') : null);
+    b.type = 'button'; b.setAttribute('aria-pressed', String(!!d.active));
+    b.onclick = () => { if (!d.active) act('transfer', {id: d.id}); };
+    list.append(b);
+  }
+  root.append(list);
+});
 integrationWidget('media-favorites', 'Spotify favorites', 'spotify/state', (root,data,send)=>{
   root.append(h('div','deck-track',data.current?.name || t('w.nothingPlaying')),h('div','deck-caption',data.current?.artist || ''));
   const b=button('Save to library',()=>send('favorite'));b.disabled=!data.current?.id;root.append(b);

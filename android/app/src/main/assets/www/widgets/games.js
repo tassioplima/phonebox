@@ -190,7 +190,9 @@ W['obs-golive'] = {
       box.classList.toggle('gl-live', !!live);
       // two rows or more: a roomy layout, text on top and one big button per profile underneath
       box.classList.toggle('gl-tall', box.clientHeight > box.clientWidth * 0.5);
-      box.replaceChildren(...[info, stats, btns].filter(Boolean));
+      // live: Stop sits right next to the timer (top row) so it never falls off the bottom of the card
+      if (live) box.replaceChildren(...[h('div', 'gl-top', info, btns), stats].filter(Boolean));
+      else box.replaceChildren(info, btns);
     };
     const tick = every(2000, async () => { await load(); render(); });
     return { update: () => { tick(); render(); } };

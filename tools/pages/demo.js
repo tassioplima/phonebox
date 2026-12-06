@@ -170,7 +170,7 @@
   // ---- made-up computer
   const audio = { volume: 42, muted: false, canControl: true };
   const TRACKS = [['Midnight Circuit', 'Neon Harbor', 'Low Tide Lights', 214000], ['Paper Lanterns', 'Neon Harbor', 'Low Tide Lights', 187000], ['Slow Orbit', 'Hollow Pines', 'Northern Rooms', 243000]];
-  const player = { track: 0, playing: true, posMs: 61000, at: now() };
+  const player = { track: 0, playing: true, posMs: 61000, at: now(), device: 'pc' };
   const position = () => { const dur = TRACKS[player.track][3]; return player.playing ? (player.posMs + now() - player.at) % dur : Math.min(player.posMs, dur); };
   function mediaAction(action, ms) {
     const pos = position();
@@ -417,7 +417,8 @@
   const spotifyId = (i) => 'spotify:track:' + String(i).padStart(22, '0');
   const spotifyTrack = (i) => ({ id: spotifyId(i), name: TRACKS[i][0], artist: TRACKS[i][1], image: 'https://i.scdn.co/image/demo' + i });
   const deckSpotify = () => ({ connected: true, current: spotifyTrack(player.track), playing: player.playing,
-    queue: TRACKS.map((_, i) => i).filter((i) => i !== player.track).map(spotifyTrack) });
+    queue: TRACKS.map((_, i) => i).filter((i) => i !== player.track).map(spotifyTrack),
+    devices: [['pc', 'Desktop', 'Computer'], ['phone', 'Pixel 8a', 'Smartphone'], ['speaker', 'Kitchen speaker', 'Speaker']].map(([id, name, type]) => ({ id, name, type, active: id === player.device, volume: 60 })) });
   async function controlCommand(kind, q) {
     const id = q.get('id'), op = q.get('op'), value = q.has('value') ? +q.get('value') : null;
     const c = await config();
@@ -506,7 +507,10 @@
         const i = TRACKS.findIndex((_, n) => spotifyId(n) === q.get('id'));
         if (i < 0 || i === player.track) return json({ ok: false, error: 'That queue item is no longer available' });
         Object.assign(player, { track: i, posMs: 0, at: now(), playing: true });
-      } else if (action !== 'favorite' && action !== 'playlist') return json({ ok: false, error: 'Unknown Spotify control' });
+      } else if (action === 'transfer') { player.device = q.get('id'); player.playing = true; player.at = now(); }
+      else if (action === 'toggle') { player.posMs = position(); player.at = now(); player.playing = !player.playing; }
+      else if (action === 'next' || action === 'previous') Object.assign(player, { track: (player.track + (action === 'next' ? 1 : TRACKS.length - 1)) % TRACKS.length, posMs: 0, at: now() });
+      else if (action !== 'favorite' && action !== 'playlist') return json({ ok: false, error: 'Unknown Spotify control' });
       return json({ ok: true });
     }
     if (path === '/api/controls/spotify/connect') return json({ error: 'Spotify sign-in needs the installed computer agent' }, 400);

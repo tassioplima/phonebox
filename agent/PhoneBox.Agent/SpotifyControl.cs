@@ -195,8 +195,13 @@ public sealed class SpotifyControl : IDisposable
                     // episodes too: without additional_types an episode that is playing comes back empty
                     var playing = await Request(HttpMethod.Get, "me/player/currently-playing?additional_types=track,episode", null, ct);
                     var queue = await Request(HttpMethod.Get, "me/player/queue?additional_types=track,episode", null, ct);
+                    // where it can play (Spotify Connect: this PC, the phone's Spotify app, speakers); a failure here must not hide the track
+                    JsonNode? devices = null;
+                    try { devices = await Request(HttpMethod.Get, "me/player/devices", null, ct); }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException) { }
                     value = new() { ["connected"] = true, ["current"] = TrackOf(playing?["item"]), ["playing"] = playing?["is_playing"]?.DeepClone(),
-                        ["queue"] = new JsonArray((queue?["queue"] as JsonArray ?? []).Take(30).Select(TrackOf).ToArray()) };
+                        ["queue"] = new JsonArray((queue?["queue"] as JsonArray ?? []).Take(30).Select(TrackOf).ToArray()),
+                        ["devices"] = new JsonArray(DevicesOf(devices).ToArray()) };
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException or OperationCanceledException)
@@ -219,6 +224,11 @@ public sealed class SpotifyControl : IDisposable
     /// What the phone gets for a track or an episode: its URI (to play it by id), name, artist or show, and a small cover
     /// from Spotify's own image server, the smallest one at least 64 px wide. Nothing else from Spotify's answer is passed on.
     /// </summary>
+    /// <summary>The playable devices: id (to move playback there), name, kind, whether it is the active one and its volume. Nothing else is passed on.</summary>
+    internal static IEnumerable<JsonNode?> DevicesOf(JsonNode? answer) =>
+        (answer?["devices"] as JsonArray ?? []).Where(d => d?["id"]?.GetValue<string>() is { Length: > 0 and <= 80 } && d["is_restricted"]?.GetValue<bool>() != true)
+            .Take(12).Select(d => (JsonNode?)new JsonObject { ["id"] = d!["id"]!.DeepClone(), ["name"] = d["name"]?.DeepClone(), ["type"] = d["type"]?.DeepClone(),
+                ["active"] = d["is_active"]?.GetValue<bool>() ?? false, ["volume"] = d["volume_percent"]?.DeepClone() });
     internal static JsonObject? TrackOf(JsonNode? item)
     {
         if (item is null) return null;
@@ -255,6 +265,20 @@ public sealed class SpotifyControl : IDisposable
                 if (id is null || !PlaybackUri(id) || (state["queue"] as JsonArray)?.Any(t => t?["id"]?.GetValue<string>() == id) != true) return new(false, "That queue item is no longer available");
                 await Request(HttpMethod.Put, "me/player/play" + DeviceQuery(), new JsonObject { ["uris"] = new JsonArray(id) }, ct);
             }
+            else if (action == "transfer")
+            {
+                // move playback to a device Spotify listed a moment ago (an id typed by hand is not accepted) and keep playing
+                var state = await Snapshot(ct);
+                if (id is null || (state["devices"] as JsonArray)?.Any(d => d?["id"]?.GetValue<string>() == id) != true) return new(false, "That device is no longer available; open Spotify on it");
+                await Request(HttpMethod.Put, "me/player", new JsonObject { ["device_ids"] = new JsonArray(id), ["play"] = true }, ct);
+            }
+            else if (action == "toggle")
+            {
+                var state = await Snapshot(ct);
+                await Request(HttpMethod.Put, state["playing"]?.GetValue<bool>() == true ? "me/player/pause" : "me/player/play", null, ct);
+            }
+            else if (action == "next") await Request(HttpMethod.Post, "me/player/next", null, ct);
+            else if (action == "previous") await Request(HttpMethod.Post, "me/player/previous", null, ct);
             else if (action == "playlist")
             {
                 var configured = _config.Get().Controls.Actions.FirstOrDefault(a => a.Id == id && a.Kind == "playlist");
