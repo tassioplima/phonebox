@@ -714,7 +714,7 @@ integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,dat
   root.classList.add('sp');
   const cur = data.current;
   const icon = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'currentColor'); s.append(p); return s; };
-  const PREV = 'M6 5h2v14H6zM20 5v14L9.5 12z', NEXT = 'M16 5h2v14h-2zM4 5v14l10.5-7z', PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4.5v16H6zM13.5 4H18v16h-4.5z', STOP = 'M6 6h12v12H6z';
+  const PREV = 'M6 5h2v14H6zM20 5v14L9.5 12z', NEXT = 'M16 5h2v14h-2zM4 5v14l10.5-7z', PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4.5v16H6zM13.5 4H18v16h-4.5z';
   const act = (name, args) => { haptic(); send(name, args).catch(fail); };
   const ctl = (label, path, fn, cls) => { const b = h('button', 'sp-b' + (cls ? ' ' + cls : '')); b.type = 'button'; b.setAttribute('aria-label', label); b.append(icon(path)); b.onclick = fn; return b; };
   const playing = !!data.playing;
@@ -728,7 +728,6 @@ integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,dat
   const tr = h('div','sp-tr',
     ctl(t('w.prev'), PREV, () => act('previous'), 'sp-side'),
     ctl(playing ? t('w.pause') : t('w.play'), playing ? PAUSE : PLAY, () => act(playing ? 'pause' : 'play'), 'sp-main'),
-    ctl(t('w.stop'), STOP, () => act('stop'), 'sp-side sp-stop'),
     ctl(t('w.next'), NEXT, () => act('next'), 'sp-side'));
   const ctls = h('div','sp-ctl', tr);
   // progress (tap or drag to seek) and the volume of the device that is playing
