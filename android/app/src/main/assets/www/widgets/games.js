@@ -179,6 +179,8 @@ W['obs-golive'] = {
       }
       if (!ctl) btns.title = t('golive.controlOff');
       box.classList.toggle('gl-live', !!live);
+      // two rows or more: a roomy layout, text on top and one big button per profile underneath
+      box.classList.toggle('gl-tall', box.clientHeight > box.clientWidth * 0.5);
       box.replaceChildren(info, btns);
     };
     const tick = every(2000, async () => { await load(); render(); });
