@@ -80,7 +80,7 @@ W.batteries = {
 W.obs = {
   needs: ['tick'],
   create(box, { o }) {
-    let data = null, lastKey = '', fetchedAt = 0, busy = null;
+    let data = null, lastKey = '', fetchedAt = 0, busy = null, openingUntil = 0;
     const load = async () => { try { data = await api('/obs'); fetchedAt = Date.now(); } catch (_) {} };
     const dur = (ms) => { const s = Math.floor(ms / 1000); return (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60); };
     const act = async (action, scene) => {
@@ -95,12 +95,33 @@ W.obs = {
     const render = (force = false) => {
       const s = data?.snapshot;
       const since = Date.now() - fetchedAt; // timers keep running between polls
-      const key = JSON.stringify([data, busy, Math.floor(Date.now() / 1000), box.clientHeight]);
+      const key = JSON.stringify([data, busy, Math.floor(Date.now() / 1000), box.clientHeight, Date.now() < openingUntil]);
       if (!force && key === lastKey) return;
       lastKey = key;
       if (!data) { box.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
       if (!data.enabled) { box.replaceChildren(h('div', 'w-title', en('OBS')), h('div', 'empty', 'Turn on OBS in Settings › General')); return; }
-      if (!s.connected) { box.replaceChildren(h('div', 'w-title', en('OBS')), h('div', 'empty', s.error || t('panel.connecting'))); return; }
+      if (!s.connected) {
+        const kids = [h('div', 'w-title', en('OBS')), h('div', 'empty', s.error || t('panel.connecting'))];
+        // OBS is closed: the agent can open it (only when the widget's "Open OBS" option is on); it connects on its own once OBS is up
+        if (data.launch) {
+          const opening = Date.now() < openingUntil;
+          const b = h('button', 'obs-sc' + (opening ? ' busy' : ''), opening ? t('panel.obsOpening') : t('panel.obsOpen'));
+          if (!opening) b.addEventListener('click', async () => {
+            haptic();
+            openingUntil = Date.now() + 20000; // OBS takes a few seconds to start its WebSocket server
+            render(true);
+            try {
+              const r = await fetch(`${API}/obs/launch`, { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS });
+              if (!r.ok) { openingUntil = 0; toast((await r.json().catch(() => ({}))).error || 'OBS did not open', 'err'); }
+            } catch (_) { openingUntil = 0; toast(t('panel.pcNoAnswer'), 'err'); }
+            render(true);
+          });
+          kids.push(b);
+        }
+        box.replaceChildren(...kids);
+        return;
+      }
+      openingUntil = 0;
       const ctl = data.control;
       const pill = (on, label, cls, time, action) => {
         const el = h('div', 'obs-pill ' + cls + (on ? ' on' : '') + (ctl ? ' can' : '') + (busy === action ? ' busy' : ''), h('span', 'obs-led'), h('b', null, label), h('span', 'obs-time', on ? dur(time + since) : 'off'));

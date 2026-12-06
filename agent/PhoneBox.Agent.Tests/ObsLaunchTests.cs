@@ -20,8 +20,8 @@ public sealed class ObsLaunchTests : IDisposable
         }));
         return new ObsMonitor(new ConfigStore(path), NullLogger<ObsMonitor>.Instance)
         {
-            IsObsRunning = () => running,
-            LaunchObs = launcher,
+            RunningCheck = () => running,
+            Launcher = launcher,
             LaunchWait = TimeSpan.FromMilliseconds(600),
         };
     }

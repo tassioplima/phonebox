@@ -3,6 +3,9 @@
 ## Unreleased
 
 **Panel**
+- OBS widget: a new option, **Show an Open OBS button while OBS is closed** (off by default), lets the phone start OBS
+  Studio on the computer; the agent connects as soon as OBS is up, so Live and Rec work as before. The phone sends only
+  the action, never a path.
 - Clock widget: a new option chooses which AI quota providers its status line shows; clocks saved before it show
   all of them, as before (#225, #228, [Seyamalam](https://github.com/Seyamalam)).
 - The computer switch buttons (overview and Computers widget) and the session details close button draw stroke icons
