@@ -150,25 +150,29 @@ W['obs-golive'] = {
       lastKey = key;
       if (!data) { box.replaceChildren(h('div', 'empty', t('w.loading'))); return; }
       if (!data.enabled) { box.replaceChildren(h('div', 'empty', t('golive.turnOn'))); return; }
-      if (!s.connected) { box.replaceChildren(h('div', 'empty', s.error || t('panel.connecting'))); return; }
-      const live = s.streaming;
-      const wanted = (o.profiles || []).map((x) => String(x).trim()).filter(Boolean);
-      const profiles = (wanted.length ? wanted : s.profiles || []).filter((p) => (s.profiles || []).includes(p));
       const ctl = data.control && o.control === true;
+      // OBS closed: with "Open OBS first" the buttons stay, and a tap opens OBS and then goes live
+      const closed = !s.connected;
+      const canOpen = closed && ctl && o.launch === true;
+      if (closed && !canOpen) { box.replaceChildren(h('div', 'empty', s.error || t('panel.connecting'))); return; }
+      const live = !closed && s.streaming;
+      const wanted = (o.profiles || []).map((x) => String(x).trim()).filter(Boolean);
+      const profiles = closed ? wanted : (wanted.length ? wanted : s.profiles || []).filter((p) => (s.profiles || []).includes(p));
       const dropped = s.totalFrames ? (100 * s.skippedFrames / s.totalFrames).toFixed(1) : '0.0';
       const info = h('div', 'gl-info',
         h('span', 'gl-k', live ? t('golive.liveOn', { profile: s.profile || '' }) : t('golive.title')),
-        h('span', 'gl-st', h('i', 'gl-dot'), live ? (busy === 'stop' ? t('golive.stopping') : s.reconnecting ? t('golive.reconnecting') : dur(s.streamMs + since)) : (busy && busy !== 'stop' ? t('golive.starting') : t('golive.offline'))),
-        h('span', 'gl-sub', live ? t('golive.dropped', { n: s.skippedFrames, pct: dropped }) : t('golive.profile', { profile: s.profile || '—' })));
+        h('span', 'gl-st', h('i', 'gl-dot'), live ? (busy === 'stop' ? t('golive.stopping') : s.reconnecting ? t('golive.reconnecting') : dur(s.streamMs + since))
+          : closed ? (busy ? t('golive.opening') : t('golive.closed')) : (busy && busy !== 'stop' ? t('golive.starting') : t('golive.offline'))),
+        h('span', 'gl-sub', live ? t('golive.dropped', { n: s.skippedFrames, pct: dropped }) : closed ? t('golive.tapToOpen') : t('golive.profile', { profile: s.profile || '—' })));
       const btns = h('div', 'gl-bts' + (busy || locked() ? ' busy' : ''));
       if (live) {
         const b = h('button', 'gl-b gl-stop', h('span', 'gl-ic', '■'), t('golive.stop'));
-        if (ctl) b.addEventListener('click', () => { if (locked()) return; busy = 'stop'; render(true); post('stopstream'); });
+        if (ctl) b.addEventListener('click', () => { if (locked() || busy) return; busy = 'stop'; render(true); post('stopstream'); });
         btns.append(b);
       } else {
         for (const p of profiles) {
           const b = h('button', 'gl-b gl-' + brand(p), h('span', 'gl-ic', '●'), p);
-          if (ctl) b.addEventListener('click', () => { if (locked()) return; busy = p; render(true); post('golive?profile=' + encodeURIComponent(p)); });
+          if (ctl) b.addEventListener('click', () => { if (locked() || busy) return; busy = p; render(true); post('golive?profile=' + encodeURIComponent(p)); });
           btns.append(b);
         }
         if (!profiles.length) btns.append(h('span', 'gl-sub', t('golive.noProfiles')));

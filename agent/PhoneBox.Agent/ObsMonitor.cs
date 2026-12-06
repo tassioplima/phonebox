@@ -192,9 +192,17 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
     /// </summary>
     public async Task<string?> GoLiveAsync(string? profile)
     {
-        if (!config.Get().Widgets(enabledPagesOnly: true).Any(w => w.Type == "obs-golive" && w.Bool("control") == true))
-            return "going live is turned off in the widget's settings";
-        if (string.IsNullOrEmpty(profile) || _snap.Profiles is not { } profiles || !profiles.Contains(profile))
+        var allowed = config.Get().Widgets(enabledPagesOnly: true).Where(w => w.Type == "obs-golive" && w.Bool("control") == true).ToList();
+        if (allowed.Count == 0) return "going live is turned off in the widget's settings";
+        if (string.IsNullOrEmpty(profile)) return "OBS has no profile with this name";
+        // OBS is closed: open it first, but only when a Go live widget allows that ("Open OBS first" option)
+        if (!(_snap.Connected && _snap.Profiles is not null))
+        {
+            if (!allowed.Any(w => w.Bool("launch") == true))
+                return "OBS is not running (turn on \"Open OBS first\" in the widget's settings to open it from the phone)";
+            if (await EnsureObsRunningAsync() is { } openError) return openError;
+        }
+        if (_snap.Profiles is not { } profiles || !profiles.Contains(profile))
             return "OBS has no profile with this name";
         try
         {
@@ -226,6 +234,64 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
             return $"OBS could not go live on {profile}: check Settings › Stream in that profile (account or stream key)";
         }
         catch (Exception ex) { return ex.Message; }
+    }
+
+    /// <summary>For tests: whether an OBS process is already running.</summary>
+    internal Func<bool> IsObsRunning { get; init; } = () => System.Diagnostics.Process.GetProcessesByName("obs64").Length > 0;
+    /// <summary>For tests: starts OBS; returns an error text, or null when it was started.</summary>
+    internal Func<string?> LaunchObs { get; init; } = StartObsProcess;
+    /// <summary>How long to wait for OBS to open and its WebSocket server to answer.</summary>
+    internal TimeSpan LaunchWait { get; init; } = TimeSpan.FromSeconds(45);
+    private readonly SemaphoreSlim _launch = new(1, 1);
+
+    /// <summary>
+    /// Opens OBS when it is not running (minimised to the tray) and waits until the agent is connected to its WebSocket
+    /// server. One launch at a time: a second tap while OBS is starting just waits for the first.
+    /// </summary>
+    private async Task<string?> EnsureObsRunningAsync()
+    {
+        if (!config.Get().Obs.Enabled) return "turn on OBS in Settings › General first";
+        await _launch.WaitAsync();
+        try
+        {
+            if (_snap.Connected && _snap.Profiles is not null) return null;
+            if (!IsObsRunning())
+            {
+                if (LaunchObs() is { } error) return error;
+                log.LogInformation("obs: opened from the phone");
+            }
+            var deadline = DateTime.UtcNow + LaunchWait;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (_snap.Connected && _snap.Profiles is not null) return null;
+                await Task.Delay(300);
+            }
+            return "OBS opened but its WebSocket server did not answer (OBS › Tools › WebSocket Server Settings › Enable)";
+        }
+        finally { _launch.Release(); }
+    }
+
+    /// <summary>Starts OBS Studio from its default install folder, minimised to the tray. The path is the agent's own: the phone never sends one.</summary>
+    private static string? StartObsProcess()
+    {
+        if (!OperatingSystem.IsWindows()) return "opening OBS from the phone is only supported on Windows";
+        foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
+        {
+            var dir = Path.Combine(root, "obs-studio", "bin", "64bit");
+            var exe = Path.Combine(dir, "obs64.exe");
+            if (!File.Exists(exe)) continue;
+            try
+            {
+                // OBS looks for its data files relative to the working directory
+                var psi = new System.Diagnostics.ProcessStartInfo(exe) { WorkingDirectory = dir, UseShellExecute = false };
+                psi.ArgumentList.Add("--minimize-to-tray");
+                psi.ArgumentList.Add("--disable-shutdown-check");
+                System.Diagnostics.Process.Start(psi)?.Dispose();
+                return null;
+            }
+            catch (Exception ex) { return "could not open OBS: " + ex.Message; }
+        }
+        return "OBS Studio was not found in Program Files";
     }
 
     /// <summary>Settings › Test: connects once with the given (possibly unsaved) address and password.</summary>

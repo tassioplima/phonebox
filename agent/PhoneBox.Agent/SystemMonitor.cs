@@ -209,6 +209,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
     {
 #if !WINDOWS
         _lhmGpus = null; // LibreHardwareMonitor is Windows only
+        _cpuVolt = _cpuPower = null; _fans = null; // the CPU voltage, power and fans come from LibreHardwareMonitor too
         while (!ct.IsCancellationRequested)
         {
             _cpuTemp = UnixSystem.CpuTemp();
