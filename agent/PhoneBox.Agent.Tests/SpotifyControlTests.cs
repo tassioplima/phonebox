@@ -247,4 +247,30 @@ public sealed class SpotifyControlTests
         Assert.True((await spotify.Act("stop", null, default)).Ok);
         Assert.Equal(["PUT /v1/me/player/pause", "PUT /v1/me/player/seek?position_ms=0"], calls);
     }
+
+    [Fact]
+    public async Task LibraryListsPlaylistsAndOnlyPlaysOnesItListed()
+    {
+        using var fixture = new Fixture(manual: true);
+        var calls = new List<string>();
+        using var spotify = fixture.Create(async r =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            calls.Add(r.Method + " " + path + (r.Content is null ? "" : " " + await r.Content.ReadAsStringAsync()));
+            return path.EndsWith("/playlists") ? Json("""{"items":[{"uri":"spotify:playlist:0000000000000000000001","name":"Gym","images":[{"url":"https://i.scdn.co/image/abc","width":300}],"tracks":{"total":42},"owner":"x"},{"uri":"spotify:show:0000000000000000000009","name":"Podcast"}]}""")
+                : path.EndsWith("/tracks") ? Json("""{"items":[{"track":{"uri":"spotify:track:1111111111111111111111"}},{"track":null}]}""")
+                : new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        var lib = await spotify.Library(default);
+        var p = Assert.Single(lib["playlists"]!.AsArray())!;
+        Assert.Equal("Gym", p["name"]!.GetValue<string>());
+        Assert.Equal(42, p["tracks"]!.GetValue<int>());
+        Assert.Null(p["owner"]);
+        Assert.False((await spotify.Act("play-library", "spotify:playlist:9999999999999999999999", default)).Ok);
+        Assert.DoesNotContain(calls, c => c.StartsWith("PUT"));
+        Assert.True((await spotify.Act("play-library", "spotify:playlist:0000000000000000000001", default)).Ok);
+        Assert.Contains(calls, c => c.StartsWith("PUT /v1/me/player/play") && c.Contains("context_uri"));
+        Assert.True((await spotify.Act("play-library", "liked", default)).Ok);
+        Assert.Contains(calls, c => c.StartsWith("PUT /v1/me/player/play") && c.Contains("spotify:track:1111111111111111111111"));
+    }
 }
