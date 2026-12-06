@@ -1431,3 +1431,15 @@ body.controls-top .ap-foot { order: -1; margin-bottom: 4px; }
 .spl-txt { min-width: 0; display: flex; flex-direction: column; gap: .1em; }
 .spl-name { font-weight: 800; font-size: clamp(12px, min(6.5cqh, 3.2cqw), 20px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .spl-sub { color: var(--muted); font-size: clamp(10px, min(4.6cqh, 2.4cqw), 14px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Spotify player (no device row any more): transport buttons grow into the free space */
+.sp { grid-template-rows: auto auto minmax(0, 1fr); }
+.sp-ctl { height: 100%; }
+.sp-side { width: clamp(56px, min(22cqh, 13cqw), 92px); height: clamp(56px, min(22cqh, 13cqw), 92px); }
+.sp-main { width: clamp(72px, min(30cqh, 18cqw), 120px); height: clamp(72px, min(30cqh, 18cqw), 120px); }
+.sp-tr { gap: clamp(12px, 5cqw, 44px); }
+.sp-prog output, .sp-vol output, .sp-dur { font-size: inherit; font-weight: 600; opacity: .8; }
+@container (min-aspect-ratio: 11/5) {
+  .sp-side { width: clamp(48px, min(24cqh, 9cqw), 76px); height: clamp(48px, min(24cqh, 9cqw), 76px); }
+  .sp-main { width: clamp(62px, min(32cqh, 12cqw), 100px); height: clamp(62px, min(32cqh, 12cqw), 100px); }
+}

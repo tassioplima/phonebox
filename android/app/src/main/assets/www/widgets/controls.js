@@ -744,16 +744,7 @@ integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,dat
   vol.input.disabled = active?.volume == null; vol.set(active?.volume ?? 0);
   const volIcon = h('span','sp-vi'); volIcon.append(icon('M3 9v6h4l5 5V4L7 9zM16.5 12A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z'));
   ctls.append(h('div','sp-vol', volIcon, vol.input, vol.number));
-  const devices = data.devices || [];
-  const list = h('div','sp-devs');
-  if (!devices.length) list.append(h('div','sp-none', t('w.noDevices')));
-  for (const d of devices) {
-    const b = h('button','sp-dev' + (d.active ? ' active' : ''), h('span','sp-dn', d.name || d.type || '?'), h('span','sp-dv', d.active ? t('w.playingHere') : d.type ? String(d.type) : ''));
-    b.type = 'button'; b.setAttribute('aria-pressed', String(!!d.active));
-    b.onclick = () => { if (!d.active) act('transfer', {id: d.id}); };
-    list.append(b);
-  }
-  root.append(top, bar, ctls, list);
+  root.append(top, bar, ctls);
 });
 // Only the "play on" part: every Spotify Connect device as a big tile that fills the card; a tap moves the music there.
 integrationWidget('spotify-devices', 'Spotify devices', 'spotify/state', (root,data,send)=>{
