@@ -141,7 +141,7 @@ public sealed class DisplayConfig
     /// <summary>Vibrate when a session finishes or needs input.</summary>
     public bool Vibrate { get; set; } = true;
     /// <summary>The phone's volume keys switch pages.</summary>
-    public bool VolumeKeys { get; set; } = true;
+    public bool VolumeKeys { get; set; } = false;
     /// <summary>landscape, portrait or auto (follow the phone). In portrait the widgets are arranged automatically.</summary>
     public string Orientation { get; set; } = "landscape";
     /// <summary>default, amoled, midnight, warm or graphite.</summary>

@@ -14,6 +14,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.os.Bundle
@@ -57,7 +58,7 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var link: AgentLink
     private lateinit var stream: AgentStream
     @Volatile private var resumed = false
-    @Volatile private var volumeKeysFlipPages = true
+    @Volatile private var volumeKeysFlipPages = false
     private val sensors by lazy { getSystemService(Context.SENSOR_SERVICE) as SensorManager? }
     private var lastLux = -1f
     private var lastLuxAt = 0L
@@ -73,6 +74,8 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Volume keys (when not flipping pages) change the media volume, not the ringer.
+        volumeControlStream = AudioManager.STREAM_MUSIC
         link = AgentLink(this)
         stream = AgentStream(link) { event, data ->
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
@@ -209,7 +212,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    /** Volume up / down flip to the previous / next page (unless turned off in the settings). */
+    /** Volume up / down flip to the previous / next page only when turned on in the settings; otherwise they change the phone volume. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val key = when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> "prev"

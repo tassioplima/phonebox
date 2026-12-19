@@ -554,6 +554,15 @@ app.MapGet("/api/obs", (ObsMonitor obs, ConfigStore cfg) => Results.Json(new
     control = cfg.Get().Widgets(enabledPagesOnly: true).Any(w => (w.Type == "obs" || w.Type.StartsWith("obs-")) && w.Bool("control") == true),
     launch = cfg.Get().Widgets(enabledPagesOnly: true).Any(w => (w.Type == "obs" || w.Type.StartsWith("obs-")) && w.Bool("launch") == true),
 }));
+// OBS preview widget: the picture of the scene on air as a JPEG; without one the answer is a state, never an old picture.
+app.MapGet("/api/obs/preview", async (string? width, HttpResponse res, ObsMonitor obs, ConfigStore cfg, CancellationToken ct) =>
+{
+    var w = int.TryParse(width, out var n) ? n : 640;
+    var (status, jpeg, state) = await obs.PreviewAsync(w, ct);
+    res.Headers.CacheControl = "no-store";
+    res.Headers["X-Content-Type-Options"] = "nosniff";
+    return jpeg is null ? Results.Json(new { state }, statusCode: status) : Results.Bytes(jpeg, "image/jpeg");
+});
 app.MapPost("/api/obs/golive", async (string? profile, ObsMonitor obs) =>
     await obs.GoLiveAsync(profile) is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
 app.MapPost("/api/obs/{action}", async (string action, string? scene, ObsMonitor obs) =>

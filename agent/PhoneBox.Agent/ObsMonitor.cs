@@ -165,6 +165,48 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
         }
     }
 
+    private readonly SemaphoreSlim _previewGate = new(1, 1);
+    private byte[]? _previewJpeg;
+    private string? _previewScene;
+    private int _previewWidth;
+    private long _previewAt;
+    private const long PreviewMinGapMs = 150;
+
+    /// <summary>
+    /// The OBS preview widget: the picture of the scene that is on air, as a JPEG, taken with obs-websocket's
+    /// GetSourceScreenshot. Only answered while a preview widget is on an enabled page; requests that arrive within
+    /// 150 ms of the last picture (several phones, or a fast widget) share it instead of asking OBS again.
+    /// </summary>
+    public async Task<(int Status, byte[]? Jpeg, string? State)> PreviewAsync(int width, CancellationToken ct)
+    {
+        if (!config.Get().Widgets(enabledPagesOnly: true).Any(w => w.Type == "obs-preview")) return (403, null, "off");
+        if (!config.Get().Obs.Enabled) return (503, null, "disabled");
+        var snap = _snap;
+        if (!snap.Connected || string.IsNullOrEmpty(snap.Scene)) return (503, null, "offline");
+        width = Math.Clamp(width, 160, 1280);
+        await _previewGate.WaitAsync(ct);
+        try
+        {
+            var now = Environment.TickCount64;
+            if (_previewJpeg is not null && _previewScene == snap.Scene && _previewWidth == width && now - _previewAt < PreviewMinGapMs)
+                return (200, _previewJpeg, null);
+            var r = await Request("GetSourceScreenshot", new JsonObject
+            {
+                ["sourceName"] = snap.Scene, ["imageFormat"] = "jpg", ["imageWidth"] = width, ["imageCompressionQuality"] = 55,
+            }, ct);
+            var data = r?["imageData"]?.GetValue<string>();
+            var comma = data?.IndexOf(',') ?? -1;
+            if (data is null || comma < 0) return (502, null, "nopicture");
+            _previewJpeg = Convert.FromBase64String(data[(comma + 1)..]);
+            _previewScene = snap.Scene; _previewWidth = width; _previewAt = Environment.TickCount64;
+            return (200, _previewJpeg, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return (502, null, "nopicture");
+        }
+        finally { _previewGate.Release(); }
+    }
     /// <summary>The OBS widget's buttons: record, pause, stream, scene, mic, and Open OBS (launch).</summary>
     public async Task<string?> ActAsync(string action, string? scene)
     {
