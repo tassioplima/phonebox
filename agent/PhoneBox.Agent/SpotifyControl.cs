@@ -27,6 +27,8 @@ public sealed class SpotifyControl : IDisposable
     // sent with an older generation must not be published or restore a rate limit. Settings changes (client id,
     // manual token) are caught by comparing CurrentAuth() instead.
     private long _generation;
+    private sealed record LibraryEntry(JsonObject Value, long At);
+    private volatile LibraryEntry? _library;
     private long _retryAt;
     private (string ClientId, string ManualToken) CurrentAuth() { var c = _config.Get().Controls; return (c.SpotifyClientId ?? "", c.SpotifyToken ?? ""); }
     private string CredentialPath => _config.Path + ".spotify.json";
@@ -47,7 +49,7 @@ public sealed class SpotifyControl : IDisposable
         {
             ["client_id"] = client, ["response_type"] = "code", ["redirect_uri"] = RedirectUri, ["state"] = pending.State,
             ["code_challenge_method"] = "S256", ["code_challenge"] = Base64(SHA256.HashData(Encoding.ASCII.GetBytes(pending.Verifier))),
-            ["scope"] = "user-read-playback-state user-read-currently-playing user-modify-playback-state user-library-modify",
+            ["scope"] = "user-read-playback-state user-read-currently-playing user-modify-playback-state user-library-modify user-library-read playlist-read-private",
         };
         return "https://accounts.spotify.com/authorize?" + string.Join('&', query.Select(p => Uri.EscapeDataString(p.Key) + "=" + Uri.EscapeDataString(p.Value)));
     }
@@ -74,7 +76,7 @@ public sealed class SpotifyControl : IDisposable
     /// <summary>The account changed: drop the snapshot and the rate limit that belong to the previous one.</summary>
     private void NewGeneration()
     {
-        lock (_gate) { Interlocked.Increment(ref _generation); _snapshot = null; Interlocked.Exchange(ref _retryAt, 0); }
+        lock (_gate) { Interlocked.Increment(ref _generation); _snapshot = null; _library = null; Interlocked.Exchange(ref _retryAt, 0); }
     }
     private async Task<Token> TokenRequest(Dictionary<string, string> fields, string client, string oldRefresh, CancellationToken ct)
     {
@@ -195,8 +197,14 @@ public sealed class SpotifyControl : IDisposable
                     // episodes too: without additional_types an episode that is playing comes back empty
                     var playing = await Request(HttpMethod.Get, "me/player/currently-playing?additional_types=track,episode", null, ct);
                     var queue = await Request(HttpMethod.Get, "me/player/queue?additional_types=track,episode", null, ct);
+                    // where it can play (Spotify Connect: this PC, the phone's Spotify app, speakers); a failure here must not hide the track
+                    JsonNode? devices = null;
+                    try { devices = await Request(HttpMethod.Get, "me/player/devices", null, ct); }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException) { }
                     value = new() { ["connected"] = true, ["current"] = TrackOf(playing?["item"]), ["playing"] = playing?["is_playing"]?.DeepClone(),
-                        ["queue"] = new JsonArray((queue?["queue"] as JsonArray ?? []).Take(30).Select(TrackOf).ToArray()) };
+                        ["progress"] = playing?["progress_ms"]?.DeepClone(), ["duration"] = playing?["item"]?["duration_ms"]?.DeepClone(),
+                        ["queue"] = new JsonArray((queue?["queue"] as JsonArray ?? []).Take(30).Select(TrackOf).ToArray()),
+                        ["devices"] = new JsonArray(DevicesOf(devices).ToArray()) };
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException or OperationCanceledException)
@@ -219,6 +227,11 @@ public sealed class SpotifyControl : IDisposable
     /// What the phone gets for a track or an episode: its URI (to play it by id), name, artist or show, and a small cover
     /// from Spotify's own image server, the smallest one at least 64 px wide. Nothing else from Spotify's answer is passed on.
     /// </summary>
+    /// <summary>The playable devices: id (to move playback there), name, kind, whether it is the active one and its volume. Nothing else is passed on.</summary>
+    internal static IEnumerable<JsonNode?> DevicesOf(JsonNode? answer) =>
+        (answer?["devices"] as JsonArray ?? []).Where(d => d?["id"]?.GetValue<string>() is { Length: > 0 and <= 80 } && d["is_restricted"]?.GetValue<bool>() != true)
+            .Take(12).Select(d => (JsonNode?)new JsonObject { ["id"] = d!["id"]!.DeepClone(), ["name"] = d["name"]?.DeepClone(), ["type"] = d["type"]?.DeepClone(),
+                ["active"] = d["is_active"]?.GetValue<bool>() ?? false, ["volume"] = d["volume_percent"]?.DeepClone() });
     internal static JsonObject? TrackOf(JsonNode? item)
     {
         if (item is null) return null;
@@ -231,6 +244,33 @@ public sealed class SpotifyControl : IDisposable
             .Where(i => CoverUrl(i.Url))
             .OrderBy(i => i.Width >= 64 ? i.Width : int.MaxValue).Select(i => i.Url).FirstOrDefault();
         return new JsonObject { ["id"] = item["uri"]?.DeepClone(), ["name"] = item["name"]?.DeepClone(), ["artist"] = artist, ["image"] = cover };
+    }
+
+    /// <summary>The user's playlists (name, cover, size) for the library widget; "Liked Songs" is added by the widget itself. Kept for a minute.</summary>
+    public async Task<JsonObject> Library(CancellationToken ct)
+    {
+        if (_library is { } cached && Now - cached.At < 60_000) return cached.Value;
+        try
+        {
+            var answer = await Request(HttpMethod.Get, "me/playlists?limit=40", null, ct);
+            var value = new JsonObject { ["connected"] = true, ["playlists"] = new JsonArray((answer?["items"] as JsonArray ?? []).Select(PlaylistOf).Where(p => p is not null).ToArray()) };
+            _library = new(value, Now);
+            return value;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException or OperationCanceledException)
+        { return new() { ["connected"] = false, ["error"] = ex is IOException ? ex.Message + " (after an update, disconnect and connect Spotify again to grant library access)" : "Spotify is unavailable" }; }
+    }
+    /// <summary>A playlist for the phone: its URI (to play it), name, size and a small cover from Spotify's image server. Nothing else is passed on.</summary>
+    internal static JsonObject? PlaylistOf(JsonNode? item)
+    {
+        var uri = item?["uri"]?.GetValue<string>();
+        if (uri is null || !PlaybackUri(uri) || !uri.StartsWith("spotify:playlist:", StringComparison.Ordinal)) return null;
+        var images = item!["images"] as JsonArray ?? [];
+        var cover = images.Select(i => (Url: i?["url"]?.GetValue<string>(), Width: i?["width"]?.GetValue<int?>() ?? 0)).Where(i => CoverUrl(i.Url))
+            .OrderBy(i => i.Width >= 64 ? i.Width : int.MaxValue).Select(i => i.Url).FirstOrDefault();
+        var total = item["tracks"]?["total"]?.GetValue<int?>() ?? item["items"]?["total"]?.GetValue<int?>();
+        return new JsonObject { ["id"] = uri, ["name"] = item["name"]?.DeepClone(), ["image"] = cover, ["tracks"] = total };
     }
 
     /// <summary>Only covers on Spotify's image server reach the phone, which loads them itself.</summary>
@@ -255,6 +295,55 @@ public sealed class SpotifyControl : IDisposable
                 if (id is null || !PlaybackUri(id) || (state["queue"] as JsonArray)?.Any(t => t?["id"]?.GetValue<string>() == id) != true) return new(false, "That queue item is no longer available");
                 await Request(HttpMethod.Put, "me/player/play" + DeviceQuery(), new JsonObject { ["uris"] = new JsonArray(id) }, ct);
             }
+            else if (action == "transfer")
+            {
+                // move playback to a device Spotify listed a moment ago (an id typed by hand is not accepted) and keep playing
+                var state = await Snapshot(ct);
+                if (id is null || (state["devices"] as JsonArray)?.Any(d => d?["id"]?.GetValue<string>() == id) != true) return new(false, "That device is no longer available; open Spotify on it");
+                await Request(HttpMethod.Put, "me/player", new JsonObject { ["device_ids"] = new JsonArray(id), ["play"] = true }, ct);
+            }
+            else if (action == "toggle")
+            {
+                var state = await Snapshot(ct);
+                await Request(HttpMethod.Put, state["playing"]?.GetValue<bool>() == true ? "me/player/pause" : "me/player/play", null, ct);
+            }
+            else if (action == "play") await Request(HttpMethod.Put, "me/player/play", null, ct);
+            else if (action == "pause") await Request(HttpMethod.Put, "me/player/pause", null, ct);
+            else if (action == "stop")
+            {
+                // Spotify has no stop: pause and go back to the start of the track
+                await Request(HttpMethod.Put, "me/player/pause", null, ct);
+                await Request(HttpMethod.Put, "me/player/seek?position_ms=0", null, ct);
+            }
+            else if (action == "volume")
+            {
+                if (!int.TryParse(id, out var volume) || volume is < 0 or > 100) return new(false, "Volume must be 0 to 100");
+                await Request(HttpMethod.Put, "me/player/volume?volume_percent=" + volume, null, ct);
+            }
+            else if (action == "seek")
+            {
+                if (!long.TryParse(id, out var ms) || ms < 0 || ms > 86_400_000) return new(false, "Position out of range");
+                await Request(HttpMethod.Put, "me/player/seek?position_ms=" + ms, null, ct);
+            }
+            else if (action == "play-library")
+            {
+                if (id == "liked")
+                {
+                    // Liked Songs: the latest 50 as a list of tracks (the API has no context for it without the user's id)
+                    var liked = await Request(HttpMethod.Get, "me/tracks?limit=50", null, ct);
+                    var uris = (liked?["items"] as JsonArray ?? []).Select(i => i?["track"]?["uri"]?.GetValue<string>()).Where(u => u is not null && PlaybackUri(u)).ToArray();
+                    if (uris.Length == 0) return new(false, "No liked songs found");
+                    await Request(HttpMethod.Put, "me/player/play" + DeviceQuery(), new JsonObject { ["uris"] = new JsonArray(uris.Select(u => (JsonNode)JsonValue.Create(u)!).ToArray()) }, ct);
+                }
+                else
+                {
+                    var library = await Library(ct);
+                    if (id is null || (library["playlists"] as JsonArray)?.Any(p => p?["id"]?.GetValue<string>() == id) != true) return new(false, "That playlist is no longer in your library");
+                    await Request(HttpMethod.Put, "me/player/play" + DeviceQuery(), new JsonObject { ["context_uri"] = id }, ct);
+                }
+            }
+            else if (action == "next") await Request(HttpMethod.Post, "me/player/next", null, ct);
+            else if (action == "previous") await Request(HttpMethod.Post, "me/player/previous", null, ct);
             else if (action == "playlist")
             {
                 var configured = _config.Get().Controls.Actions.FirstOrDefault(a => a.Id == id && a.Kind == "playlist");

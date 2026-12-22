@@ -709,6 +709,74 @@ integrationWidget('media-queue', 'Spotify queue', 'spotify/state', (root,data,se
     root.append(b);
   }
 });
+// Player + device picker: Spotify Connect lists where it can play (this PC, the phone's Spotify app, speakers); a tap moves playback there.
+integrationWidget('spotify-player', 'Spotify player', 'spotify/state', (root,data,send,o)=>{
+  root.classList.add('sp');
+  const cur = data.current;
+  const icon = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'currentColor'); s.append(p); return s; };
+  const PREV = 'M6 5h2v14H6zM20 5v14L9.5 12z', NEXT = 'M16 5h2v14h-2zM4 5v14l10.5-7z', PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4.5v16H6zM13.5 4H18v16h-4.5z';
+  const act = (name, args) => { haptic(); send(name, args).catch(fail); };
+  const ctl = (label, path, fn, cls) => { const b = h('button', 'sp-b' + (cls ? ' ' + cls : '')); b.type = 'button'; b.setAttribute('aria-label', label); b.append(icon(path)); b.onclick = fn; return b; };
+  const playing = !!data.playing;
+  // same look as the Now playing card: cover, small accent label, big title, artist; then the controls; the devices fill the rest
+  const cover = h('span','sp-cover', h('span','sp-note','\u266A'));
+  if (o.covers !== false && SPOTIFY_COVER.test(cur?.image || '')) {
+    const img = h('img'); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.onerror = () => img.remove(); img.src = cur.image; cover.append(img);
+  }
+  const top = h('div','sp-top', o.covers === false ? null : cover,
+    h('div','sp-txt', h('div','sp-k','Spotify'), h('div','sp-name', cur?.name || t('w.nothingPlaying')), cur?.artist ? h('div','sp-artist', cur.artist) : null));
+  const tr = h('div','sp-tr',
+    ctl(t('w.prev'), PREV, () => act('previous'), 'sp-side'),
+    ctl(playing ? t('w.pause') : t('w.play'), playing ? PAUSE : PLAY, () => act(playing ? 'pause' : 'play'), 'sp-main'),
+    ctl(t('w.next'), NEXT, () => act('next'), 'sp-side'));
+  const ctls = h('div','sp-ctl', tr);
+  // progress (tap or drag to seek) and the volume of the device that is playing
+  const dur = data.duration || 0;
+  const prog = slider(t('w.seek'), (v) => send('seek', {id: v}).catch(fail), Math.max(dur, 1));
+  prog.input.disabled = !dur; prog.input.step = 1000;
+  const mmss = (ms) => { const sec = Math.floor((ms || 0) / 1000); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); };
+  prog.set(Math.min(data.progress || 0, dur)); prog.number.textContent = mmss(data.progress);
+  prog.input.addEventListener('input', () => { prog.number.textContent = mmss(+prog.input.value); });
+  const bar = h('div','sp-prog', prog.number, prog.input, h('span','sp-dur', mmss(dur)));
+  const active = (data.devices || []).find((d) => d.active);
+  const vol = slider(t('w.volume'), (v) => send('volume', {id: v}).catch(fail));
+  vol.input.disabled = active?.volume == null; vol.set(active?.volume ?? 0);
+  const volIcon = h('span','sp-vi'); volIcon.append(icon('M3 9v6h4l5 5V4L7 9zM16.5 12A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z'));
+  ctls.append(h('div','sp-vol', volIcon, vol.input, vol.number));
+  root.append(top, bar, ctls);
+});
+// Only the "play on" part: every Spotify Connect device as a big tile that fills the card; a tap moves the music there.
+integrationWidget('spotify-devices', 'Spotify devices', 'spotify/state', (root,data,send)=>{
+  root.classList.add('spd');
+  const KIND = {computer: '\uD83D\uDCBB', smartphone: '\uD83D\uDCF1', tablet: '\uD83D\uDCF1', speaker: '\uD83D\uDD0A', tv: '\uD83D\uDCFA', castaudio: '\uD83D\uDD0A', castvideo: '\uD83D\uDCFA', avr: '\uD83D\uDD0A', stb: '\uD83D\uDCFA', gameconsole: '\uD83C\uDFAE', automobile: '\uD83D\uDE97'};
+  const devices = data.devices || [];
+  if (!devices.length) { root.append(h('div','spd-none', t('w.noDevices'))); return; }
+  for (const d of devices) {
+    const b = h('button','spd-tile' + (d.active ? ' active' : ''),
+      h('span','spd-ic', KIND[String(d.type || '').toLowerCase()] || '\uD83C\uDFB5'),
+      h('span','spd-dn', d.name || d.type || '?'),
+      h('span','spd-st', d.active ? t('w.playingHere') : (d.volume != null ? d.volume + '%' : '')));
+    b.type = 'button'; b.setAttribute('aria-pressed', String(!!d.active));
+    b.onclick = () => { if (!d.active) { haptic(); send('transfer', {id: d.id}).catch(fail); } };
+    root.append(b);
+  }
+});
+// Library: Liked Songs and the user's playlists as tiles; a tap plays it (on the device chosen in the player/devices widget).
+integrationWidget('spotify-library', 'Spotify library', 'spotify/library', (root,data,send,o)=>{
+  root.classList.add('spl');
+  const tile = (id, name, sub, image, heart) => {
+    const cover = h('span','spl-cover' + (heart ? ' heart' : ''), heart ? '\u2764' : '\u266A');
+    if (o.covers !== false && SPOTIFY_COVER.test(image || '')) {
+      const img = h('img'); img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.onerror = () => img.remove(); img.src = image; cover.append(img);
+    }
+    const b = h('button','spl-tile', cover, h('span','spl-txt', h('span','spl-name', name), sub ? h('span','spl-sub', sub) : null));
+    b.type = 'button'; b.setAttribute('aria-label', name);
+    b.onclick = () => { haptic(); send('play-library', {id}).catch(fail); };
+    return b;
+  };
+  root.append(tile('liked', t('w.likedSongs'), t('w.likedSub'), null, true));
+  for (const p of data.playlists || []) root.append(tile(p.id, p.name || '?', p.tracks != null ? t('w.nTracks', {n: p.tracks}) : '', p.image, false));
+});
 integrationWidget('media-favorites', 'Spotify favorites', 'spotify/state', (root,data,send)=>{
   root.append(h('div','deck-track',data.current?.name || t('w.nothingPlaying')),h('div','deck-caption',data.current?.artist || ''));
   const b=button('Save to library',()=>send('favorite'));b.disabled=!data.current?.id;root.append(b);

@@ -8,7 +8,9 @@ using System.Text.Json.Nodes;
 namespace PhoneBox.Agent;
 
 public sealed record ObsSnapshot(bool Connected, string? Error, bool Streaming, long StreamMs, bool Recording, bool RecordPaused, long RecordMs,
-    string? Scene, IReadOnlyList<string> Scenes, bool? MicMuted, string? MicName);
+    string? Scene, IReadOnlyList<string> Scenes, bool? MicMuted, string? MicName,
+    string? Profile = null, IReadOnlyList<string>? Profiles = null, bool Reconnecting = false, int SkippedFrames = 0, int TotalFrames = 0,
+    double Fps = 0, double CpuPercent = 0, int BitrateKbps = 0, double Congestion = 0, long DiskFreeMb = 0);
 
 /// <summary>
 /// OBS Studio through obs-websocket 5 (built into OBS 28+; Tools › WebSocket Server Settings). Keeps one connection
@@ -75,11 +77,18 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
         try
         {
             string? mic = null;
+            long lastBytes = 0; DateTime lastAt = default; var kbps = 0;
             while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open && config.Get().Obs.Enabled)
             {
                 var stream = await Request("GetStreamStatus", null, ct);
                 var record = await Request("GetRecordStatus", null, ct);
                 var scenes = await Request("GetSceneList", null, ct);
+                var profiles = await Request("GetProfileList", null, ct);
+                var stats = await Request("GetStats", null, ct);
+                // bitrate = bytes sent since the last poll
+                var bytes = stream?["outputBytes"]?.GetValue<long>() ?? 0; var now = DateTime.UtcNow;
+                if (stream?["outputActive"]?.GetValue<bool>() == true && lastAt != default && bytes >= lastBytes && now > lastAt) kbps = (int)((bytes - lastBytes) * 8 / 1000 / (now - lastAt).TotalSeconds); else kbps = 0;
+                lastBytes = bytes; lastAt = now;
                 mic ??= (await Request("GetSpecialInputs", null, ct))?["mic1"]?.GetValue<string>();
                 bool? muted = mic is null ? null : (await Request("GetInputMute", new JsonObject { ["inputName"] = mic }, ct))?["inputMuted"]?.GetValue<bool>();
                 _snap = new ObsSnapshot(true, null,
@@ -88,7 +97,13 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
                     scenes?["currentProgramSceneName"]?.GetValue<string>(),
                     // OBS lists scenes bottom-up
                     scenes?["scenes"]?.AsArray().Select(s => s?["sceneName"]?.GetValue<string>() ?? "").Where(s => s != "").Reverse().ToList() ?? [],
-                    muted, mic);
+                    muted, mic,
+                    profiles?["currentProfileName"]?.GetValue<string>(),
+                    profiles?["profiles"]?.AsArray().Select(s => s?.GetValue<string>() ?? "").Where(s => s != "").ToList() ?? [],
+                    stream?["outputReconnecting"]?.GetValue<bool>() ?? false,
+                    stream?["outputSkippedFrames"]?.GetValue<int>() ?? 0, stream?["outputTotalFrames"]?.GetValue<int>() ?? 0,
+                    stats?["activeFps"]?.GetValue<double>() ?? 0, stats?["cpuUsage"]?.GetValue<double>() ?? 0, kbps,
+                    stream?["outputCongestion"]?.GetValue<double>() ?? 0, (long)(stats?["availableDiskSpace"]?.GetValue<double>() ?? 0));
                 await Task.Delay(2000, ct);
             }
         }
@@ -150,9 +165,52 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
         }
     }
 
-    /// <summary>The OBS widget's buttons: record, pause, stream, scene, mic.</summary>
+    private readonly SemaphoreSlim _previewGate = new(1, 1);
+    private byte[]? _previewJpeg;
+    private string? _previewScene;
+    private int _previewWidth;
+    private long _previewAt;
+    private const long PreviewMinGapMs = 150;
+
+    /// <summary>
+    /// The OBS preview widget: the picture of the scene that is on air, as a JPEG, taken with obs-websocket's
+    /// GetSourceScreenshot. Only answered while a preview widget is on an enabled page; requests that arrive within
+    /// 150 ms of the last picture (several phones, or a fast widget) share it instead of asking OBS again.
+    /// </summary>
+    public async Task<(int Status, byte[]? Jpeg, string? State)> PreviewAsync(int width, CancellationToken ct)
+    {
+        if (!config.Get().Widgets(enabledPagesOnly: true).Any(w => w.Type == "obs-preview")) return (403, null, "off");
+        if (!config.Get().Obs.Enabled) return (503, null, "disabled");
+        var snap = _snap;
+        if (!snap.Connected || string.IsNullOrEmpty(snap.Scene)) return (503, null, "offline");
+        width = Math.Clamp(width, 160, 1280);
+        await _previewGate.WaitAsync(ct);
+        try
+        {
+            var now = Environment.TickCount64;
+            if (_previewJpeg is not null && _previewScene == snap.Scene && _previewWidth == width && now - _previewAt < PreviewMinGapMs)
+                return (200, _previewJpeg, null);
+            var r = await Request("GetSourceScreenshot", new JsonObject
+            {
+                ["sourceName"] = snap.Scene, ["imageFormat"] = "jpg", ["imageWidth"] = width, ["imageCompressionQuality"] = 55,
+            }, ct);
+            var data = r?["imageData"]?.GetValue<string>();
+            var comma = data?.IndexOf(',') ?? -1;
+            if (data is null || comma < 0) return (502, null, "nopicture");
+            _previewJpeg = Convert.FromBase64String(data[(comma + 1)..]);
+            _previewScene = snap.Scene; _previewWidth = width; _previewAt = Environment.TickCount64;
+            return (200, _previewJpeg, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return (502, null, "nopicture");
+        }
+        finally { _previewGate.Release(); }
+    }
+    /// <summary>The OBS widget's buttons: record, pause, stream, scene, mic, and Open OBS (launch).</summary>
     public async Task<string?> ActAsync(string action, string? scene)
     {
+        if (action == "launch") return Launch(); // needs its own widget option, not "control"
         if (!config.Get().Widgets(enabledPagesOnly: true).Any(w => (w.Type == "obs" || w.Type.StartsWith("obs-")) && w.Bool("control") == true))
             return "controlling OBS is turned off in the widget's settings";
         try
@@ -162,6 +220,11 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
                 case "record": await Request("ToggleRecord", null, CancellationToken.None); break;
                 case "pause": await Request("ToggleRecordPause", null, CancellationToken.None); break;
                 case "stream": await Request("ToggleStream", null, CancellationToken.None); break;
+                // Go live's Stop: only ever stops, so a second tap can't start the stream again
+                case "stopstream":
+                    if ((await Request("GetStreamStatus", null, CancellationToken.None))?["outputActive"]?.GetValue<bool>() == true)
+                        await Request("StopStream", null, CancellationToken.None);
+                    break;
                 case "mic" when _snap.MicName is { } mic: await Request("ToggleInputMute", new JsonObject { ["inputName"] = mic }, CancellationToken.None); break;
                 case "scene" when !string.IsNullOrEmpty(scene) && _snap.Scenes.Contains(scene):
                     await Request("SetCurrentProgramScene", new JsonObject { ["sceneName"] = scene }, CancellationToken.None); break;
@@ -171,6 +234,88 @@ public sealed partial class ObsMonitor(ConfigStore config, ILogger<ObsMonitor> l
             return null;
         }
         catch (Exception ex) { return ex.Message; }
+    }
+
+    /// <summary>
+    /// The Go live widget: switches OBS to the button's profile (each profile keeps its own service, stream key and
+    /// output quality, e.g. "Twitch" and "YouTube") and starts streaming. A stream already running on another profile is
+    /// stopped first; one already live on this profile is left alone. Fails when OBS does not go live within five seconds,
+    /// which is what a missing stream key looks like.
+    /// </summary>
+    public async Task<string?> GoLiveAsync(string? profile)
+    {
+        var allowed = config.Get().Widgets(enabledPagesOnly: true).Where(w => w.Type == "obs-golive" && w.Bool("control") == true).ToList();
+        if (allowed.Count == 0) return "going live is turned off in the widget's settings";
+        if (string.IsNullOrEmpty(profile)) return "OBS has no profile with this name";
+        // OBS is closed: open it first, but only when a Go live widget allows that ("Open OBS first" option)
+        if (!(_snap.Connected && _snap.Profiles is not null))
+        {
+            if (!allowed.Any(w => w.Bool("launch") == true))
+                return "OBS is not running (turn on \"Open OBS first\" in the widget's settings to open it from the phone)";
+            if (await EnsureObsRunningAsync() is { } openError) return openError;
+        }
+        if (_snap.Profiles is not { } profiles || !profiles.Contains(profile))
+            return "OBS has no profile with this name";
+        try
+        {
+            var ct = CancellationToken.None;
+            var live = (await Request("GetStreamStatus", null, ct))?["outputActive"]?.GetValue<bool>() == true;
+            var current = (await Request("GetProfileList", null, ct))?["currentProfileName"]?.GetValue<string>();
+            if (live && current == profile) return null;
+            if (live)
+            {
+                await Request("StopStream", null, ct);
+                for (var i = 0; i < 40 && (await Request("GetStreamStatus", null, ct))?["outputActive"]?.GetValue<bool>() == true; i++)
+                    await Task.Delay(250, ct);
+            }
+            if (current != profile)
+            {
+                await Request("SetCurrentProfile", new JsonObject { ["profileName"] = profile }, ct);
+                await Task.Delay(800, ct); // OBS reloads the profile's outputs
+            }
+            await Request("StartStream", null, ct);
+            for (var i = 0; i < 20; i++)
+            {
+                await Task.Delay(250, ct);
+                if ((await Request("GetStreamStatus", null, ct))?["outputActive"]?.GetValue<bool>() == true)
+                {
+                    log.LogInformation("obs: live on profile {Profile}", profile);
+                    return null;
+                }
+            }
+            return $"OBS could not go live on {profile}: check Settings › Stream in that profile (account or stream key)";
+        }
+        catch (Exception ex) { return ex.Message; }
+    }
+
+    /// <summary>For tests: whether an OBS process is already running.</summary>
+    internal Func<bool> RunningCheck { get; set; } = IsRunning;
+    /// <summary>How long to wait for OBS to open and its WebSocket server to answer.</summary>
+    internal TimeSpan LaunchWait { get; init; } = TimeSpan.FromSeconds(45);
+    private readonly SemaphoreSlim _launch = new(1, 1);
+
+    /// <summary>
+    /// Go live with OBS closed: opens it (the same launcher as the OBS widget's "Open OBS" button, minimised to the tray
+    /// is OBS's own setting) and waits until the agent is connected to its WebSocket server. One launch at a time: a
+    /// second tap while OBS is starting just waits for the first. An OBS that is already starting is never opened twice.
+    /// </summary>
+    private async Task<string?> EnsureObsRunningAsync()
+    {
+        if (!config.Get().Obs.Enabled) return "turn on OBS in Settings › General first";
+        await _launch.WaitAsync();
+        try
+        {
+            if (_snap.Connected && _snap.Profiles is not null) return null;
+            if (!RunningCheck() && Launch() is { } error) return error;
+            var deadline = DateTime.UtcNow + LaunchWait;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (_snap.Connected && _snap.Profiles is not null) return null;
+                await Task.Delay(300);
+            }
+            return "OBS opened but its WebSocket server did not answer (OBS › Tools › WebSocket Server Settings › Enable)";
+        }
+        finally { _launch.Release(); }
     }
 
     /// <summary>Settings › Test: connects once with the given (possibly unsaved) address and password.</summary>

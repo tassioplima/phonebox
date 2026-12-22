@@ -55,7 +55,7 @@ public sealed class SpotifyControlTests
         });
         var snap = await spotify.Snapshot(default);
         Assert.Equal("Ep", snap["current"]!["name"]!.GetValue<string>());
-        Assert.All(asked, path => Assert.Contains("additional_types=track,episode", path));
+        Assert.All(asked.Where(path => !path.EndsWith("/devices")), path => Assert.Contains("additional_types=track,episode", path));
     }
 
     [Fact]
@@ -194,6 +194,83 @@ public sealed class SpotifyControlTests
         var state = QueryHelpers.ParseQuery(new Uri(spotify.Begin()).Query)["state"].ToString();
         Assert.True(await spotify.Complete(state, "code", default));
         Assert.True((await spotify.Snapshot(default))["connected"]!.GetValue<bool>());
-        Assert.Equal(3, tokenCalls); // 1 Complete + 2 refreshes (proving second refresh kept "keep-refresh")
+        Assert.Equal(4, tokenCalls); // 1 Complete + 3 refreshes (a short-lived token is renewed before each of the 3 reads; the later ones keep "keep-refresh")
+    }
+
+    [Fact]
+    public void DevicesCarryOnlyWhatThePickerNeeds()
+    {
+        var list = SpotifyControl.DevicesOf(JsonNode.Parse("""
+            {"devices":[{"id":"abc","name":"Pixel","type":"Smartphone","is_active":true,"volume_percent":40,"is_restricted":false,"secret":"x"},
+                        {"id":"locked","name":"TV","type":"TV","is_active":false,"is_restricted":true},{"name":"no id"}]}
+            """)).ToList();
+        var d = Assert.Single(list)!;
+        Assert.Equal("abc", d["id"]!.GetValue<string>());
+        Assert.True(d["active"]!.GetValue<bool>());
+        Assert.Null(d["secret"]);
+    }
+
+    [Fact]
+    public async Task TransferMovesPlaybackOnlyToADeviceSpotifyListed()
+    {
+        using var fixture = new Fixture(manual: true);
+        var calls = new List<string>();
+        using var spotify = fixture.Create(async r =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            calls.Add(r.Method + " " + path + (r.Content is null ? "" : " " + await r.Content.ReadAsStringAsync()));
+            return path.EndsWith("/devices") ? Json("""{"devices":[{"id":"pixel1","name":"Pixel","type":"Smartphone","is_active":false}]}""")
+                : path.EndsWith("/queue") ? Json("""{"queue":[]}""")
+                : path.EndsWith("/currently-playing") || r.Method == HttpMethod.Get ? Json("{}") : new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        Assert.False((await spotify.Act("transfer", "guessed-id", default)).Ok);
+        Assert.DoesNotContain(calls, c => c.StartsWith("PUT"));
+        Assert.True((await spotify.Act("transfer", "pixel1", default)).Ok);
+        Assert.Contains(calls, c => c.StartsWith("PUT /v1/me/player ") && c.Contains("\"device_ids\":[\"pixel1\"]") && c.Contains("\"play\":true"));
+    }
+
+    [Fact]
+    public async Task VolumeAndSeekAreCheckedBeforeTheyReachSpotify()
+    {
+        using var fixture = new Fixture(manual: true);
+        var calls = new List<string>();
+        using var spotify = fixture.Create(r => { calls.Add(r.Method + " " + r.RequestUri!.PathAndQuery); return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)); });
+        Assert.False((await spotify.Act("volume", "150", default)).Ok);
+        Assert.False((await spotify.Act("volume", "abc", default)).Ok);
+        Assert.False((await spotify.Act("seek", "-5", default)).Ok);
+        Assert.Empty(calls);
+        Assert.True((await spotify.Act("volume", "40", default)).Ok);
+        Assert.True((await spotify.Act("seek", "30000", default)).Ok);
+        Assert.Contains("PUT /v1/me/player/volume?volume_percent=40", calls);
+        Assert.Contains("PUT /v1/me/player/seek?position_ms=30000", calls);
+        calls.Clear();
+        Assert.True((await spotify.Act("stop", null, default)).Ok);
+        Assert.Equal(["PUT /v1/me/player/pause", "PUT /v1/me/player/seek?position_ms=0"], calls);
+    }
+
+    [Fact]
+    public async Task LibraryListsPlaylistsAndOnlyPlaysOnesItListed()
+    {
+        using var fixture = new Fixture(manual: true);
+        var calls = new List<string>();
+        using var spotify = fixture.Create(async r =>
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            calls.Add(r.Method + " " + path + (r.Content is null ? "" : " " + await r.Content.ReadAsStringAsync()));
+            return path.EndsWith("/playlists") ? Json("""{"items":[{"uri":"spotify:playlist:0000000000000000000001","name":"Gym","images":[{"url":"https://i.scdn.co/image/abc","width":300}],"tracks":{"total":42},"owner":"x"},{"uri":"spotify:show:0000000000000000000009","name":"Podcast"}]}""")
+                : path.EndsWith("/tracks") ? Json("""{"items":[{"track":{"uri":"spotify:track:1111111111111111111111"}},{"track":null}]}""")
+                : new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        var lib = await spotify.Library(default);
+        var p = Assert.Single(lib["playlists"]!.AsArray())!;
+        Assert.Equal("Gym", p["name"]!.GetValue<string>());
+        Assert.Equal(42, p["tracks"]!.GetValue<int>());
+        Assert.Null(p["owner"]);
+        Assert.False((await spotify.Act("play-library", "spotify:playlist:9999999999999999999999", default)).Ok);
+        Assert.DoesNotContain(calls, c => c.StartsWith("PUT"));
+        Assert.True((await spotify.Act("play-library", "spotify:playlist:0000000000000000000001", default)).Ok);
+        Assert.Contains(calls, c => c.StartsWith("PUT /v1/me/player/play") && c.Contains("context_uri"));
+        Assert.True((await spotify.Act("play-library", "liked", default)).Ok);
+        Assert.Contains(calls, c => c.StartsWith("PUT /v1/me/player/play") && c.Contains("spotify:track:1111111111111111111111"));
     }
 }

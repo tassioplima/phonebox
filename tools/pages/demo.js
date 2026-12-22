@@ -170,7 +170,7 @@
   // ---- made-up computer
   const audio = { volume: 42, muted: false, canControl: true };
   const TRACKS = [['Midnight Circuit', 'Neon Harbor', 'Low Tide Lights', 214000], ['Paper Lanterns', 'Neon Harbor', 'Low Tide Lights', 187000], ['Slow Orbit', 'Hollow Pines', 'Northern Rooms', 243000]];
-  const player = { track: 0, playing: true, posMs: 61000, at: now() };
+  const player = { track: 0, playing: true, posMs: 61000, at: now(), device: 'pc' };
   const position = () => { const dur = TRACKS[player.track][3]; return player.playing ? (player.posMs + now() - player.at) % dur : Math.min(player.posMs, dur); };
   function mediaAction(action, ms) {
     const pos = position();
@@ -186,7 +186,7 @@
       update: null, ts: now(), host: 'DESK-PC', cfgVersion: cfgVersion(), pushVersion, evSeq: seq, rules: ['music'], rulesPaused: rulesPaused > now() ? rulesPaused : null,
       events: since == null ? [] : events.filter((e) => e.seq > since),
       pc: {
-        cpu: Math.max(1, wave(37, 8, 46, 0, 6)), cpuName: 'AMD Ryzen 9 7950X 16-Core Processor', cpuTemp: wave(60, 52, 68),
+        cpu: Math.max(1, wave(37, 8, 46, 0, 6)), cpuName: 'AMD Ryzen 9 7950X 16-Core Processor', cpuTemp: wave(60, 52, 68), cpuVolt: 1.24, cpuPower: 96, fans: [{ name: 'CPU Fan', device: 'Nuvoton NCT6687D', rpm: 1295, percent: 61 }, { name: 'Pump Fan', device: 'Nuvoton NCT6687D', rpm: 2434, percent: 100 }, { name: 'System Fan #1', device: 'Nuvoton NCT6687D', rpm: 660, percent: 45 }, { name: 'GPU Fan 1', device: 'NVIDIA GeForce RTX 4070 SUPER', rpm: 0, percent: 0 }],
         ramUsedGb: wave(120, 21, 24), ramTotalGb: 64, netDownBps: Math.max(0, wave(23, 0.2e6, 9e6, 0, 1e6)), netUpBps: Math.max(0, wave(17, 40e3, 600e3, 1, 50e3)),
         uptimeSec: 3 * 86400 + 5 * 3600 + Math.floor((now() - START) / 1000),
         disks: [{ name: 'C:', usedGb: 612, totalGb: 1000 }, { name: 'D:', usedGb: 1450, totalGb: 2000 }, { name: 'E:', usedGb: 310, totalGb: 4000 }],
@@ -219,10 +219,19 @@
   const dc = { muted: false, deaf: false, in: 'c1' };
   const obs = { streamingSince: now() - 754e3, recordingSince: 0, paused: false, scene: 'Desk', mic: false };
   function obsState() {
-    return { enabled: true, control: true, snapshot: {
+    return { enabled: true, control: true, launch: true, snapshot: {
       connected: true, error: null, streaming: !!obs.streamingSince, streamMs: obs.streamingSince ? now() - obs.streamingSince : 0,
       recording: !!obs.recordingSince, recordPaused: obs.paused, recordMs: obs.recordingSince ? now() - obs.recordingSince : 0,
-      scene: obs.scene, scenes: ['Desk', 'Camera', 'Screen share', 'BRB'], micMuted: obs.mic, micName: 'Mic/Aux' } };
+      scene: obs.scene, scenes: ['Desk', 'Camera', 'Screen share', 'BRB'], micMuted: obs.mic, micName: 'Mic/Aux',
+      profile: obs.profile || 'Twitch', profiles: ['Twitch', 'YouTube'], reconnecting: false, fps: 60, cpuPercent: 4.2, bitrateKbps: 5900, congestion: 0.02, diskFreeMb: 48000, skippedFrames: obs.streamingSince ? 12 : 0, totalFrames: obs.streamingSince ? Math.round((now() - obs.streamingSince) * 0.06) : 0 } };
+  }
+
+  // made-up Apex Legends ranked stats (the Games widgets); Start session restarts the session at the current RP
+  const apex = { rp: 9120, base: 8967, startedAt: Date.now() - 42 * 60_000, games: [{ rp: -24, total: 8943, at: Date.now() - 30 * 60_000, kills: 1 }, { rp: 177, total: 9120, at: Date.now() - 9 * 60_000, kills: 3 }] };
+  function apexState() {
+    const ses = apex.startedAt ? { active: true, startedAt: apex.startedAt, baseRp: apex.base, rp: apex.rp - apex.base, kills: 4, wins: 0, games: apex.games } : { active: false, games: [] };
+    return { configured: true, snapshot: { configured: true, error: null, updatedAt: now(), rank: 'Platinum IV', tier: 'RANK_PLATINUM', division: 4, rp: apex.rp, rankIcon: null, predatorPosition: null,
+      next: { name: 'Diamond', remaining: 12000 - apex.rp, percent: 18.6, icon: null }, level: 79, prestige: '3rd', legend: 'Octane', legendIcon: null, brKills: 13480, careerKills: 43459, brWins: 826, session: ses } };
   }
 
   // made-up Home Assistant entities; switching flips them
@@ -396,7 +405,8 @@
       streamMs: o.streamMs, recordMs: o.recordMs, transitions: x.transitions, transition: x.transition, duration: x.duration, replayAvailable: true, replayActive: x.replayActive, cameraAvailable: true, cameraActive: x.cameraActive };
   }
   function obsAct(action, scene) {
-    if (action === 'stream') obs.streamingSince = obs.streamingSince ? 0 : now();
+    if (action === 'stopstream') obs.streamingSince = 0;
+    else if (action === 'stream') obs.streamingSince = obs.streamingSince ? 0 : now();
     else if (action === 'record') { obs.recordingSince = obs.recordingSince ? 0 : now(); obs.paused = false; }
     else if (action === 'pause') { if (obs.recordingSince) obs.paused = !obs.paused; }
     else if (action === 'mic') obs.mic = !obs.mic;
@@ -407,7 +417,8 @@
   const spotifyId = (i) => 'spotify:track:' + String(i).padStart(22, '0');
   const spotifyTrack = (i) => ({ id: spotifyId(i), name: TRACKS[i][0], artist: TRACKS[i][1], image: 'https://i.scdn.co/image/demo' + i });
   const deckSpotify = () => ({ connected: true, current: spotifyTrack(player.track), playing: player.playing,
-    queue: TRACKS.map((_, i) => i).filter((i) => i !== player.track).map(spotifyTrack) });
+    queue: TRACKS.map((_, i) => i).filter((i) => i !== player.track).map(spotifyTrack),
+    devices: [['pc', 'Desktop', 'Computer'], ['phone', 'Pixel 8a', 'Smartphone'], ['speaker', 'Kitchen speaker', 'Speaker']].map(([id, name, type]) => ({ id, name, type, active: id === player.device, volume: 60 })) });
   async function controlCommand(kind, q) {
     const id = q.get('id'), op = q.get('op'), value = q.has('value') ? +q.get('value') : null;
     const c = await config();
@@ -496,7 +507,10 @@
         const i = TRACKS.findIndex((_, n) => spotifyId(n) === q.get('id'));
         if (i < 0 || i === player.track) return json({ ok: false, error: 'That queue item is no longer available' });
         Object.assign(player, { track: i, posMs: 0, at: now(), playing: true });
-      } else if (action !== 'favorite' && action !== 'playlist') return json({ ok: false, error: 'Unknown Spotify control' });
+      } else if (action === 'transfer') { player.device = q.get('id'); player.playing = true; player.at = now(); }
+      else if (action === 'toggle') { player.posMs = position(); player.at = now(); player.playing = !player.playing; }
+      else if (action === 'next' || action === 'previous') Object.assign(player, { track: (player.track + (action === 'next' ? 1 : TRACKS.length - 1)) % TRACKS.length, posMs: 0, at: now() });
+      else if (action !== 'favorite' && action !== 'playlist') return json({ ok: false, error: 'Unknown Spotify control' });
       return json({ ok: true });
     }
     if (path === '/api/controls/spotify/connect') return json({ error: 'Spotify sign-in needs the installed computer agent' }, 400);
@@ -552,7 +566,9 @@
     if (path === '/api/quotas') return json(quotas());
     if (path === '/api/calendar') return json(calendar());
     if (path === '/api/docker') return json({ ...docker(), control: allows(await config(), (t) => t === 'docker') });
-    if (path === '/api/obs') { const c = await config(); return json({ ...obsState(), enabled: c.obs?.enabled !== false, control: widgets(c).some((w) => w.type === 'obs' && w.options?.control === true) }); }
+    if (path === '/api/obs') { const c = await config(); return json({ ...obsState(), enabled: c.obs?.enabled !== false, control: widgets(c).some((w) => (w.type === 'obs' || w.type.startsWith('obs-')) && w.options?.control === true) }); }
+    if (path === '/api/apex') return json(apexState());
+    if (path === '/api/apex/session' && method === 'POST') { apex.base = apex.rp; apex.startedAt = now(); apex.games = []; return json({ ok: true }); }
     if (path === '/api/discord') {
       const c = await config();
       return json({ enabled: true, control: widgets(c).some((w) => w.type === 'discord' && w.options?.control === true), snapshot: {
@@ -635,6 +651,11 @@
       const [, , , profile, slot] = path.split('/');
       const ok = profile === DEMO_CONSOLE.id && (/^dial-(left|right|press)$/.test(slot) || (/^k(0|[1-9]\d*)$/.test(slot) && +slot.slice(1) < DEMO_CONSOLE.keys.length));
       return ok ? json({ ok: true }) : json({ error: 'nothing is set for this key' }, 404);
+    }
+    if (path === '/api/obs/golive' && method === 'POST') {
+      if (!widgets(await config()).some((w) => w.type === 'obs-golive' && w.options?.control === true)) return json({ error: "going live is turned off in the widget's settings" }, 400);
+      obs.profile = q.get('profile') || obs.profile; obs.streamingSince = obs.streamingSince || now();
+      return json({ ok: true });
     }
     if (path.startsWith('/api/obs/') && method === 'POST') {
       if (!allows(await config(), isObs)) return json({ error: "controlling OBS is turned off in the widget's settings" }, 400);

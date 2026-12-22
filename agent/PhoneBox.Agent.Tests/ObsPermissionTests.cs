@@ -81,6 +81,28 @@ public sealed class ObsPermissionTests
         pending.GetType().GetMethod("Clear")!.Invoke(pending, null);
         Assert.Equal("OBS did not answer", await act.WaitAsync(TimeSpan.FromSeconds(15)));
     }
+
+    [Fact]
+    public async Task OpenObsNeedsItsOwnOptionAndNeverStartsASecondCopy()
+    {
+        await using var fixture = await ObsPermissionFixture.Create();
+        var started = 0;
+        fixture.Monitor.Launcher = () => { started++; return null; };
+        // "control" alone does not allow it; neither does a hidden page
+        fixture.Configure(pageEnabled: true, control: true, launch: false);
+        fixture.SetConnected(false);
+        Assert.Contains("turned off", await fixture.Monitor.ActAsync("launch", null));
+        fixture.Configure(pageEnabled: false, control: false, launch: true);
+        Assert.Contains("turned off", await fixture.Monitor.ActAsync("launch", null));
+        Assert.Equal(0, started);
+        // allowed and closed: starts once; connected: nothing to do
+        fixture.Configure(pageEnabled: true, control: false, launch: true);
+        Assert.Null(await fixture.Monitor.ActAsync("launch", null));
+        Assert.Equal(1, started);
+        fixture.SetConnected(true);
+        Assert.Null(await fixture.Monitor.ActAsync("launch", null));
+        Assert.Equal(1, started);
+    }
 }
 
 // A real WebSocket at the OBS transport boundary; all action dispatch and permission checks are production code.
@@ -134,9 +156,12 @@ public sealed class ObsPermissionFixture : IAsyncDisposable
     /// <summary>When set, requests are read but never answered.</summary>
     public volatile bool Silent;
 
-    public void Configure(bool pageEnabled, bool control, bool stack = false, bool obsEnabled = false)
+    public void SetConnected(bool connected) => typeof(ObsMonitor).GetField("_snap", Fields)!.SetValue(Monitor,
+        new ObsSnapshot(connected, null, false, 0, false, false, 0, null, [], null, null));
+
+    public void Configure(bool pageEnabled, bool control, bool stack = false, bool obsEnabled = false, bool launch = false)
     {
-        object widget = new { type = "obs", options = new { control } };
+        object widget = new { type = "obs", options = new { control, launch } };
         if (stack) widget = new { type = "stack", options = new { widgets = new[] { widget } } };
         var error = _config.Save(JsonSerializer.Serialize(new { obs = new { enabled = obsEnabled }, pages = new object[] {
             new { id = "home", enabled = true, widgets = new[] { new { type = "clock" } } },

@@ -88,6 +88,7 @@ AddMonitor<CalendarMonitor>(builder.Services);
 AddMonitor<DockerMonitor>(builder.Services);
 AddMonitor<ObsMonitor>(builder.Services);
 AddMonitor<DiscordMonitor>(builder.Services);
+AddMonitor<ApexMonitor>(builder.Services);
 AddMonitor<BatteryMonitor>(builder.Services);
 AddMonitor<RuleEngine>(builder.Services);
 AddMonitor<ChargeGuard>(builder.Services);
@@ -112,9 +113,10 @@ app.MapGet("/api/controls/radio-logo", async (string? id, ControlDeck deck, Http
     return Results.Bytes(logo.Value.Bytes, logo.Value.Mime);
 });
 app.MapGet("/api/controls/spotify/state", async (SpotifyControl spotify, CancellationToken ct) => Results.Json(await spotify.Snapshot(ct)));
+app.MapGet("/api/controls/spotify/library", async (SpotifyControl spotify, CancellationToken ct) => Results.Json(await spotify.Library(ct)));
 app.MapPost("/api/controls/spotify/action/{action}", async (string action, string? id, SpotifyControl spotify, ControlDeck deck, CancellationToken ct) =>
 {
-    var res = action is "play-queued" or "playlist"
+    var res = action is "play-queued" or "playlist" or "play-library"
         ? await deck.RunWithMediaFocusAsync(async token =>
         {
             var result = await spotify.Act(action, id, token);
@@ -550,11 +552,32 @@ app.MapGet("/api/obs", (ObsMonitor obs, ConfigStore cfg) => Results.Json(new
     enabled = cfg.Get().Obs.Enabled,
     snapshot = obs.Snapshot(),
     control = cfg.Get().Widgets(enabledPagesOnly: true).Any(w => (w.Type == "obs" || w.Type.StartsWith("obs-")) && w.Bool("control") == true),
+    launch = cfg.Get().Widgets(enabledPagesOnly: true).Any(w => (w.Type == "obs" || w.Type.StartsWith("obs-")) && w.Bool("launch") == true),
 }));
+// OBS preview widget: the picture of the scene on air as a JPEG; without one the answer is a state, never an old picture.
+app.MapGet("/api/obs/preview", async (string? width, HttpResponse res, ObsMonitor obs, ConfigStore cfg, CancellationToken ct) =>
+{
+    var w = int.TryParse(width, out var n) ? n : 640;
+    var (status, jpeg, state) = await obs.PreviewAsync(w, ct);
+    res.Headers.CacheControl = "no-store";
+    res.Headers["X-Content-Type-Options"] = "nosniff";
+    return jpeg is null ? Results.Json(new { state }, statusCode: status) : Results.Bytes(jpeg, "image/jpeg");
+});
+app.MapPost("/api/obs/golive", async (string? profile, ObsMonitor obs) =>
+    await obs.GoLiveAsync(profile) is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
 app.MapPost("/api/obs/{action}", async (string action, string? scene, ObsMonitor obs) =>
     await obs.ActAsync(action, scene) is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
 // Settings › General › OBS › Test (local only: deliberately not under /api/obs, which the phone may reach over Wi-Fi)
 app.MapPost("/api/obs-test", async (ObsConfig body) => Results.Json(new { result = await ObsMonitor.TestAsync(body.Url, body.Password) }));
+
+// Apex Legends (Games widgets): ranked stats from TAS.gg and the session kept on this computer; Start session restarts it.
+app.MapGet("/api/apex", (ApexMonitor apex, ConfigStore cfg) => Results.Json(new
+{
+    configured = ApexMonitor.Channel(cfg.Get()) is not null,
+    snapshot = apex.Snapshot(),
+}));
+app.MapPost("/api/apex/session", async (ApexMonitor apex, CancellationToken ct) =>
+    await apex.StartSessionAsync(ct) is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
 
 // Discord (widget): voice channel, mute / deafen, joinable voice channels, notifications; buttons only if a widget allows control.
 app.MapGet("/api/discord", (DiscordMonitor dc, ConfigStore cfg) => Results.Json(new
