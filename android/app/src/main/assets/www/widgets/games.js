@@ -18,6 +18,8 @@ const num = (v) => (v == null ? '—' : String(Math.abs(v)).replace(/\B(?=(\d{3}
 const signed = (v) => (v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + num(v));
 const tone = (v) => (v > 0 ? ' up' : v < 0 ? ' down' : ' flat');
 const hm = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+// a TAS.gg session can be days old: then the date goes before the time
+const since = (ms) => { const d = new Date(ms); return (d.toDateString() === new Date().toDateString() ? '' : pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ') + hm(ms); };
 // "Platinum IV" -> the tier in the panel's language, the division as it is
 const rankName = (s) => {
   if (!s?.rank) return '—';
@@ -27,6 +29,13 @@ const rankName = (s) => {
   return division ? tr + ' ' + division[1] : tr;
 };
 const img = (cls, src) => { const e = h('img', cls); e.alt = ''; e.decoding = 'async'; e.referrerPolicy = 'no-referrer'; if (src) e.src = src; else e.style.display = 'none'; e.onerror = () => { e.style.display = 'none'; }; return e; };
+
+// how many games to the next rank at the average of the recent ones (only while that average gains RP)
+function toGo(s) {
+  const games = s.session?.games || [];
+  const avg = games.reduce((sum, g) => sum + g.rp, 0) / (games.length || 1);
+  return s.next && avg >= 1 ? h('small', 'ax-togo', t('apex.toGo', { n: Math.ceil(s.next.remaining / avg) })) : null;
+}
 
 /** The empty states every Apex widget shares; null when there is data to show. */
 function apexEmpty(d) {
@@ -71,7 +80,7 @@ W['apex-rank'] = apexWidget((box, s, o) => {
     kids.push(h('div', 'ax-next',
       s.next ? img('ax-next-img', s.next.icon) : null,
       h('div', null, h('span', 'ax-k', s.next ? t('apex.toRank', { rank: rankName({ rank: s.next.name, tier: 'RANK_' + s.next.name.toUpperCase() }) }) : t('apex.predator')),
-        h('b', null, s.next ? num(s.next.remaining) + ' RP' : '#' + s.predatorPosition))), bar);
+        h('b', null, s.next ? num(s.next.remaining) + ' RP' : '#' + s.predatorPosition), toGo(s))), bar);
   }
   kids.push(h('div', 'ax-rp',
     h('div', null, h('span', 'ax-k', t('apex.rp')), h('b', null, num(s.rp))),
@@ -80,24 +89,53 @@ W['apex-rank'] = apexWidget((box, s, o) => {
     kids.push(h('div', 'ax-games',
       h('span', 'ax-k', t('apex.recent')),
       h('div', 'ax-glist', games.length
-        ? games.slice(-6).reverse().map((g) => h('span', 'ax-g' + tone(g.rp), signed(g.rp),
+        ? games.slice().reverse().map((g) => h('span', 'ax-g' + tone(g.rp), signed(g.rp),
           h('small', null, (g.kills != null ? g.kills + 'K · ' : '') + hm(g.at))))
         : h('span', 'ax-none', ss.active ? t('apex.noGames') : t('apex.waiting')))));
   }
+  const scrolled = box.querySelector('.ax-glist')?.scrollLeft || 0; // a redraw keeps the place in the list
   box.replaceChildren(...kids);
+  const list = box.querySelector('.ax-glist');
+  if (list) list.scrollLeft = scrolled;
 });
 
+let apexArmed = 0; // Start session replaces the TAS.gg session: the first tap asks, a second one within 4 s does it
 W['apex-session'] = apexWidget((box, s, o, redraw) => {
   const ss = s.session;
   const stat = (k, v) => h('div', 'ax-st', h('span', 'ax-k', k), h('b', null, v));
-  const top = h('div', 'ax-sess-top', h('span', 'ax-k ax-since', ss.active ? t('apex.since', { time: hm(ss.startedAt) }) : t('apex.waiting')));
-  const kids = [top,
-    h('div', 'ax-stats', stat(t('apex.kills'), ss.active ? num(ss.kills) : '—'), stat(t('apex.wins'), ss.active ? num(ss.wins) : '—'),
-      stat(t('apex.started'), ss.active ? num(ss.baseRp) : '—'))];
+  const top = h('div', 'ax-sess-top', h('span', 'ax-k ax-since', ss.active ? t('apex.since', { time: since(ss.startedAt) }) : t('apex.waiting')));
+  const games = ss.games || [];
+  const started = stat(t('apex.started'), ss.active ? num(ss.baseRp) : '—');
+  let stats;
+  if (ss.active && ss.kills == null && ss.wins == null) {
+    const peak = ss.peak ?? Math.max(ss.baseRp ?? 0, ...games.map((g) => g.total));
+    const best = games.length ? Math.max(...games.map((g) => g.rp)) : null;
+    stats = [started, stat(t('apex.peak'), num(peak)), stat(t('apex.best'), signed(best)),
+      stat(t('apex.positive'), games.length ? games.filter((g) => g.rp > 0).length + '/' + games.length : '—')];
+  } else {
+    stats = [stat(t('apex.kills'), ss.active ? num(ss.kills) : '—'), stat(t('apex.wins'), ss.active ? num(ss.wins) : '—'), started];
+  }
+  const fromTas = ss.active && ss.kills == null && ss.wins == null;
+  const kids = [top, h('div', 'ax-stats' + (fromTas ? ' ax-four' : ''), stats)];
+  if (ss.active && games.length > 1) {
+    const max = Math.max(1, ...games.map((g) => Math.abs(g.rp)));
+    kids.push(h('div', 'ax-chart', games.slice(-16).map((g) => {
+      const bar = h('i', 'ax-col' + tone(g.rp));
+      bar.style.height = Math.max(6, (100 * Math.abs(g.rp)) / max) + '%';
+      return bar;
+    })));
+  }
   if (o.button !== false) {
-    const btn = h('button', 'ax-start', h('span', 'ax-start-ic', '▶'), h('span', null, t('apex.startSession')));
+    const btn = h('button', 'ax-start', h('span', 'ax-start-ic', '▶'), h('span', null, t(Date.now() < apexArmed ? 'apex.confirmStart' : 'apex.startSession')));
     btn.addEventListener('click', async () => {
       haptic();
+      if (Date.now() >= apexArmed) {
+        apexArmed = Date.now() + 4000;
+        redraw();
+        setTimeout(redraw, 4100);
+        return;
+      }
+      apexArmed = 0;
       btn.classList.add('busy');
       try {
         const r = await fetch(`${API}/apex/session`, { method: 'POST', cache: 'no-store', headers: PANEL_HEADERS });

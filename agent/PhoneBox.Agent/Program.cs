@@ -576,8 +576,8 @@ app.MapGet("/api/apex", (ApexMonitor apex, ConfigStore cfg) => Results.Json(new
     configured = ApexMonitor.Channel(cfg.Get()) is not null,
     snapshot = apex.Snapshot(),
 }));
-app.MapPost("/api/apex/session", (ApexMonitor apex) =>
-    apex.StartSession() is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
+app.MapPost("/api/apex/session", async (ApexMonitor apex, CancellationToken ct) =>
+    await apex.StartSessionAsync(ct) is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
 
 // Discord (widget): voice channel, mute / deafen, joinable voice channels, notifications; buttons only if a widget allows control.
 app.MapGet("/api/discord", (DiscordMonitor dc, ConfigStore cfg) => Results.Json(new

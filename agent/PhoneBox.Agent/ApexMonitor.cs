@@ -7,7 +7,7 @@ namespace PhoneBox.Agent;
 /// <summary>One ranked game: the RP it gave or took, the RP after it, when it was seen and the BR kills it added.</summary>
 public sealed record ApexGame(int Rp, int Total, long At, int? Kills);
 
-public sealed record ApexSession(bool Active, long? StartedAt, int? BaseRp, int? Rp, int? Kills, int? Wins, IReadOnlyList<ApexGame> Games);
+public sealed record ApexSession(bool Active, long? StartedAt, int? BaseRp, int? Rp, int? Kills, int? Wins, IReadOnlyList<ApexGame> Games, int? Peak = null);
 
 public sealed record ApexNext(string Name, int Remaining, double Percent, string? Icon);
 
@@ -19,14 +19,19 @@ public sealed record ApexSnapshot(bool Configured, string? Error, long UpdatedAt
 /// <summary>
 /// Apex Legends ranked stats for the Games widgets. Reads the public overlay data of TAS.gg (Twitch Apex Stats) for the
 /// Twitch channel set in Settings › General › Apex Legends, once a minute and only while an Apex widget is on a shown
-/// page. It keeps its own ranked session on this computer: the session starts with the first RP change of the day
+/// page. While the channel has a session running on TAS.gg,
+/// that session is shown (same start RP, change and games as the overlay), unless the phone's Start session button was
+/// pressed after it began. Without one, it keeps its own ranked session on
+/// this computer: that session starts with the first RP change of the day
 /// (the RP before it is the baseline), every RP change after that is one game, and the next day waits for the first
-/// ranked game again. The phone's Start session button restarts it on demand. Nothing but the channel id is sent.
+/// ranked game again. The phone's Start session button starts a new session on TAS.gg. Nothing but the channel id is sent.
 /// </summary>
 public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : BackgroundService
 {
     internal const string BaseUrl = "https://api.tas.gg/overlays/";
     private const int MaxGames = 20;
+    private const int MaxTasGames = 60;
+    private const long ManualMs = 16 * 3600 * 1000; // a session started on the phone survives midnight
 
     private volatile ApexSnapshot _snap = Empty(false);
     private readonly SemaphoreSlim _poll = new(1, 1);
@@ -76,6 +81,35 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
         }
     }
 
+    internal const string CommandUrl = "https://cmds.tas.gg/";
+
+    /// <summary>The phone's button: starts the session on TAS.gg with the same link as its !startsession chat command. When
+    /// TAS.gg does not answer, the session starts on this computer only and the phone is told so.</summary>
+    public async Task<string?> StartSessionAsync(CancellationToken ct)
+    {
+        if (Channel(config.Get()) is not { } channel) return StartSession();
+        try
+        {
+            using var r = await Http.GetAsync($"{CommandUrl}{channel}/default/startsession", ct);
+            r.EnsureSuccessStatusCode();
+            var said = await r.Content.ReadAsStringAsync(ct);
+            log.LogInformation("apex: TAS.gg start session: {Msg}", said.Length > 200 ? said[..200] : said);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            StartSession();
+            return "TAS.gg did not answer: the session started on PhoneBox only";
+        }
+        lock (_stateGate)
+        {
+            Load();
+            _state.Manual = false; // show the TAS.gg session again
+            Save();
+            Wake();
+        }
+        return null;
+    }
+
     /// <summary>Start session: the session starts now, at the current RP.</summary>
     public string? StartSession()
     {
@@ -85,12 +119,17 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
             Load();
             _state.StartRequested = true;
             Save();
-            var old = _wake;
-            _wake = new CancellationTokenSource();
-            old.Cancel();
+            Wake();
         }
         log.LogInformation("apex: session restarted from the phone");
         return null;
+    }
+
+    private void Wake() // under _stateGate: read TAS.gg again now
+    {
+        var old = _wake;
+        _wake = new CancellationTokenSource();
+        old.Cancel();
     }
 
     internal async Task PollAsync(CancellationToken ct)
@@ -139,6 +178,9 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
         {
             Load();
             session = Advance(_state, now, rp, kills, wins);
+            var tas = TasSession(card?["session"]);
+            // a session started on the phone wins until TAS.gg starts a newer one
+            if (tas is not null && !(_state.Manual && session.Active && session.StartedAt > tas.StartedAt)) session = KeepTasGames(_state, tas);
             Save();
         }
         var next = card?["next"] is { } n && n["name"]?.GetValue<string>() is { } nn
@@ -149,6 +191,30 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
             Str(trackers?["legend"]?["icon"]) ?? Str(level?["legend"]?["icon"]),
             kills, tv.GetValueOrDefault("Career Kills"), wins, session);
     }
+
+    /// <summary>The session running on TAS.gg (times in seconds, newest game first), or null when there is none. Kills and
+    /// wins stay empty: TAS.gg does not send them per session.</summary>
+    internal static ApexSession? TasSession(JsonNode? s)
+    {
+        if (s?["active"] is not JsonValue a || !a.TryGetValue<bool>(out var active) || !active) return null;
+        if (Int(s["start"]) is not { } start || Int(s["change"]) is not { } change) return null;
+        var games = new List<ApexGame>();
+        foreach (var g in s["games"] as JsonArray ?? [])
+            if (Int(g?["change"]) is { } gc && Int(g?["rp"]) is { } total)
+                games.Add(new ApexGame(gc, total, Millis(g?["ts"]) ?? 0, null));
+        games.Reverse();
+        return new ApexSession(true, Millis(s["started_at"]), start, change, null, null, [.. games.TakeLast(MaxGames)], Int(s["peak"]));
+    }
+
+    /// <summary>TAS.gg sends only the last few games: the older ones of the same session are kept here.</summary>
+    private static ApexSession KeepTasGames(State s, ApexSession tas)
+    {
+        if (s.TasStart != tas.StartedAt) { s.TasStart = tas.StartedAt; s.TasGames = []; }
+        s.TasGames = [.. s.TasGames.Concat(tas.Games).GroupBy(g => g.At).Select(g => g.Last()).OrderBy(g => g.At).TakeLast(MaxTasGames)];
+        return tas with { Games = s.TasGames };
+    }
+
+    private static long? Millis(JsonNode? seconds) => Dbl(seconds) is { } v ? (long)(v * 1000) : null;
 
     /// <summary>The session rules (see the class summary). Pure apart from the state it updates.</summary>
     internal static ApexSession Advance(State s, DateTimeOffset now, int? rp, int? kills, int? wins)
@@ -162,18 +228,18 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
         if (s.StartRequested && rp is not null)
         {
             s.StartRequested = false;
-            s.Day = today; s.Active = true; s.StartedAt = now.ToUnixTimeMilliseconds();
+            s.Day = today; s.Active = true; s.Manual = true; s.StartedAt = now.ToUnixTimeMilliseconds();
             s.BaseRp = rp; s.BaseKills = kills; s.BaseWins = wins; s.Games = [];
             game = null;
         }
-        else if (s.Day != today)
+        else if (s.Day != today && !(s.Manual && now.ToUnixTimeMilliseconds() - s.StartedAt < ManualMs))
         {
-            s.Day = today; s.Active = false; s.Games = [];
+            s.Day = today; s.Active = false; s.Manual = false; s.Games = [];
         }
         else if (!s.Active && game is not null)
         {
             // the first ranked game of the day: the session starts with the RP before it
-            s.Active = true; s.StartedAt = now.ToUnixTimeMilliseconds();
+            s.Active = true; s.Manual = false; s.StartedAt = now.ToUnixTimeMilliseconds();
             s.BaseRp = s.LastRp; s.BaseKills = s.LastKills; s.BaseWins = s.LastWins; s.Games = [];
         }
         if (s.Active && game is not null) s.Games = [.. s.Games.TakeLast(MaxGames - 1), game];
@@ -234,6 +300,7 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
         public string? Day { get; set; }
         public bool Active { get; set; }
         public bool StartRequested { get; set; }
+        public bool Manual { get; set; }
         public long? StartedAt { get; set; }
         public int? BaseRp { get; set; }
         public int? BaseKills { get; set; }
@@ -242,5 +309,7 @@ public sealed class ApexMonitor(ConfigStore config, ILogger<ApexMonitor> log) : 
         public int? LastKills { get; set; }
         public int? LastWins { get; set; }
         public List<ApexGame> Games { get; set; } = [];
+        public long? TasStart { get; set; }
+        public List<ApexGame> TasGames { get; set; } = [];
     }
 }
